@@ -3,7 +3,7 @@ requires = ["hatchling>=1.25.0"]
 build-backend = "hatchling.build"
 
 [project]
-name = "loop-cli"
+name = "loops-cli"
 version = "0.1.0"
 description = "Open-source runtime and CLI for executing multi-agent economic contracts and benchmarks."
 readme = "README.md"

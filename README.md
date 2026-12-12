@@ -7,7 +7,7 @@ Maintained by [Outerloop AI](https://github.com/outerloop-ai) under [loopframewo
 ## Install
 
 ```bash
-uv tool install loop-cli
+uv tool install loops-cli
 ```
 
 Once installed, the `loop` binary is on your `PATH`:

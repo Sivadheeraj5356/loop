@@ -46,7 +46,7 @@ def validate_contract_file(path: Path) -> tuple[bool, list[str], dict[str, Any]]
 def cmd_info(_args: argparse.Namespace) -> int:
     payload = {
         "tool": "loop",
-        "package": "loop-cli",
+        "package": "loops-cli",
         "version": __version__,
         "org": "outerloop-ai",
         "framework_org": "loopframework",
@@ -79,7 +79,7 @@ def build_parser() -> argparse.ArgumentParser:
         "-V",
         "--version",
         action="version",
-        version=f"loop {__version__} (package: loop-cli)",
+        version=f"loop {__version__} (package: loops-cli)",
     )
     sub = parser.add_subparsers(dest="command")
 

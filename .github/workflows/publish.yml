@@ -1,4 +1,4 @@
-name: Publish loop-cli to PyPI
+name: Publish loops-cli to PyPI
 
 on:
   release:
@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: pypi
-      url: https://pypi.org/p/loop-cli
+      url: https://pypi.org/p/loops-cli
     permissions:
       id-token: write
     steps:
