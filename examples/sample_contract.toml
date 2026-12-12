@@ -1,0 +1,7 @@
+[contract]
+id = "commons-api-limit"
+version = "0.1.0"
+seats = 12
+horizon = 8
+clock = "simultaneous_sealed"
+description = "Shared hourly API rate-limit commons contract."
