@@ -21,9 +21,10 @@ FILE_LOC_CEILINGS: dict[str, int] = {
     "rl.py": 350,
     "adapter.py": 300,
     "export.py": 450,
+    "cloud.py": 250,
     "cli.py": 500,
 }
-TOTAL_LOC_CEILING = 4400
+TOTAL_LOC_CEILING = 4650
 BANNED_CLASS_SUFFIXES = ("Manager", "Handler", "Registry")
 DUPLICATE_WINDOW = 8
 

@@ -2,7 +2,7 @@
 
 > Incorporates principles from the Clanker Constitution v2026.11.30 (© 2026 Kenn Software LLC, CC BY 4.0, https://github.com/kenn-io/constitution), adapted for this greenfield build.
 
-## Architecture & File Ceilings (10 Flat Files, ≤4,400 Total LOC)
+## Architecture & File Ceilings (11 Flat Files, ≤4,650 Total LOC)
 No sub-packages or unlisted files in `src/loop/`. Every file has a hard CI LOC cap:
 - `src/loop/core.py` (≤700): **STDLIB ONLY.** 8 dataclasses, 2 Protocols (`Environment`, `ActionPort`), runtime, named RNG, `redact()`, schema-driven `policy:random`.
 - `src/loop/store.py` (≤250): `events.jsonl` writer/reader, atomic `result.json`, `state.json`. Imports `core.py` (never vice versa).
@@ -13,6 +13,7 @@ No sub-packages or unlisted files in `src/loop/`. Every file has a hard CI LOC c
 - `src/loop/rl.py` (≤350): **NEVER imports `llm` or `litellm`.** vLLM TITO / Tinker → `turns.jsonl` + `harvest()`.
 - `src/loop/adapter.py` (≤300): Python venv-subprocess 3-message JSONL shim (`event`, `complete`, `outcome`), fd-1 dup, API-key scrub.
 - `src/loop/export.py` (≤450): Vendored `ATIF-v1.8` exporter + zero-dep HTML `loop view` (stdout/`-o`), strictly over `redact()`.
+- `src/loop/cloud.py` (≤250): 100% cloud orchestration (1 trial = 1 remote worker on Daytona / AWS / Modal → sealed trial dir).
 - `src/loop/cli.py` (≤500): Lazy Typer CLI (7 commands, ≤12 `run` flags), live stream, `loop kit`, `@human`.
 
 ## Non-Negotiable Operating Rules
