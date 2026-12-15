@@ -219,24 +219,25 @@ def test_init_run_inspect_view_export_chain(tmp_path: Path) -> None:
     from loop.export import validate_atif
 
     init = _ok(tmp_path, "init", "tmp")
-    assert "Next: loop run tmp -s 2@policy:random && loop inspect latest" in init.stdout
+    assert "Next: loop run tmp -s 4@policy:random && loop inspect latest" in init.stdout
     scaffold = (tmp_path / "tmp" / "contract.py").read_text()
     assert sorted(p.name for p in (tmp_path / "tmp").iterdir()) == ["contract.py", "contract.toml"]
-    for helper in ("PublicBoard(", "PrivateDMs(", "AtomicLedger(", "Marketplace("):
-        (toggle,) = [line for line in scaffold.splitlines() if helper in line and "self." in line]
-        assert toggle.lstrip().startswith("# self.")  # one commented line per helper
+    assert "Figgie" in scaffold and 'name = "tmp"' in scaffold
 
     again = _loop(tmp_path, "init", "tmp")  # never overwrites an existing contract
     _clean_failure(again, "already exists")
     assert (tmp_path / "tmp" / "contract.py").read_text() == scaffold
 
-    _ok(tmp_path, "run", "tmp", *RANDOM)
+    _ok(tmp_path, "run", "tmp", "-s", "4@policy:random", "--seed", "42")
     (job,) = _jobs(tmp_path)
     seen = json.loads(_ok(tmp_path, "inspect", "latest", "--json").stdout)
     assert seen["job"] == job.name and seen["lens"] == "public"
     (trial,) = seen["trials"]
     assert trial["result"]["status"] == "completed" and trial["result"]["fault"] is None
-    assert [e["kind"] for e in trial["events"]].count("round") == 3
+    assert trial["result"]["metrics"]["ledger_conserved"] == 1.0
+    assert trial["result"]["metrics"]["total_cards"] == 40
+    assert any(e["kind"] == "round.settled" for e in trial["events"])
+    assert not any(e["kind"] == "private.hand" for e in trial["events"])
 
     sealed = _tree(tmp_path)
     html = _ok(tmp_path, "view", "latest").stdout
@@ -260,19 +261,18 @@ def test_init_run_inspect_view_export_chain(tmp_path: Path) -> None:
     _clean_failure(_loop(tmp_path, "view", "no-such-job"), "no such job")
 
 
-def test_init_scaffold_runs_with_every_helper_toggled_on(tmp_path: Path) -> None:
-    _ok(tmp_path, "init")  # the default directory
-    contract = tmp_path / "contract" / "contract.py"
-    lines = contract.read_text().splitlines()
-    toggled = [line.replace("# ", "", 1) if line.lstrip().startswith(("# self.", "# free_text"))
-               else line for line in lines]
-    assert len([1 for old, new in zip(lines, toggled, strict=True) if old != new]) == 5
-    contract.write_text("\n".join(toggled) + "\n")
-    _ok(tmp_path, "run", "contract", *RANDOM, "--stop-at", "tick=1", "--quiet")
+def test_init_scaffold_default_dir_pauses_and_resumes_with_ledger(tmp_path: Path) -> None:
+    _ok(tmp_path, "init")  # default directory is ./figgie
+    assert (tmp_path / "figgie" / "contract.py").is_file()
+    _ok(tmp_path, "run", "figgie", "-s", "4@policy:random", "--seed", "1",
+        "--stop-at", "tick=2", "--quiet")
     (paused,) = _jobs(tmp_path)
     state = json.loads((paused / "trial-000" / "state.json").read_text())
-    assert sorted(state["env_state"]["helpers"]) == ["board", "ledger", "market"]
-    _ok(tmp_path, "run", "contract", *RANDOM, "--from", str(paused / "trial-000"), "--quiet")
+    assert list(state["env_state"]["helpers"]) == ["ledger"]
+    _ok(tmp_path, "run", "figgie", "-s", "4@policy:random",
+        "--from", str(paused / "trial-000"), "--quiet")
+    resumed = _jobs(tmp_path)[-1]
+    assert _result(resumed / "trial-000")["metrics"]["ledger_conserved"] == 1.0
     assert _result(_jobs(tmp_path)[-1] / "trial-000")["status"] == "completed"
 
 

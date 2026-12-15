@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import hashlib
+import importlib.resources
 import importlib.util
 import json
 import os
@@ -29,35 +30,15 @@ Target = Annotated[str, typer.Argument(help="Job id, job or trial directory, or 
 Lens = Annotated[str, Opt(help="public | seat:<id>")]
 AsJson = Annotated[bool, Opt("--json", help="Print one JSON object.")]
 OutFile = Annotated[Path | None, Opt("--output", "-o", help="Write here instead of stdout.")]
-SCAFFOLD = {"contract.toml": ('[contract]\nid = "{name}"\nversion = "0.1.0"\nseats = 2 # metadata\n'
-                              '# [params]  # optional table for seats() and ctx.trial.params\n'),
-            "contract.py": '''\
-"""{name}: a 2-seat TickKit contract. Uncomment a helper line to switch it on (see `loop kit`)."""
-from loop.core import Outcome, SeatSpec
-from loop.kit import Action, AtomicLedger, Marketplace, PrivateDMs, PublicBoard, TickKit
+SCAFFOLD_TOML = (
+    '# loop terminology: executable multi-agent games/mechanisms are "contracts" (never "sims").\n'
+    '[contract]\nid = "{name}"\nversion = "0.1.0"\n'
+    'seats = 4  # metadata; seats(params) is authoritative (Figgie supports 4 or 5)\n'
+    '# [params]\n# seats = 4\n# rounds = 20\n'
+)
 
-class Offer(Action):
-    """Offer coins to the shared pot."""
-    amount: int
-
-class Contract(TickKit):
-    name, actions = "{name}", (Offer,)
-    # free_text = True  # required by PublicBoard() / PrivateDMs(); --from re-runs opening()
-    def seats(self, params):  # SeatSpec.role is public; deal secrets via vis=(seat,)
-        return (SeatSpec("seat_0", "player"), SeatSpec("seat_1", "player"))
-    def setup(self, ctx):
-        # self.board = PublicBoard("template", {"cheer": {"mood": ["happy", "grumpy"]}})
-        # self.dms = PrivateDMs()  # needs free_text; self.dms.send(emit, "seat_0", "seat_1", "hi")
-        # self.ledger = AtomicLedger({"seat_0": 100, "seat_1": 100})  # conserved balances
-        # self.market = Marketplace(self.ledger)  # needs the ledger line: catalog + orders
-        return self.State()
-    def step(self, state, actions, rng, emit):
-        pot = sum(offer.amount for offer in actions.values())
-        emit("round", {"tick": state.tick, "pot": pot})
-        return Outcome("completed", None, {"pot": pot}) if state.tick == 2 else None
-'''}
-
-app = typer.Typer(add_completion=False, no_args_is_help=True, help="Run multi-agent contracts.")
+app = typer.Typer(add_completion=False, no_args_is_help=True,
+                  help="Run multi-agent contracts (executable games/mechanisms, not simulations).")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -470,16 +451,24 @@ def kit(as_json: AsJson = False) -> None:
         typer.echo(textwrap.indent(entry["snippet"], "    "))
 
 
+def _figgie_template() -> str:
+    bundled = importlib.resources.files("loop").joinpath("figgie.template")
+    if bundled.is_file():
+        return bundled.read_text(encoding="utf-8")
+    return (Path(__file__).resolve().parents[2] / "examples" / "figgie.py").read_text("utf-8")
+
+
 @app.command()
-def init(directory: Annotated[Path, typer.Argument(help="Target dir.")] = Path("contract")) -> None:
-    """Scaffold a working 2-seat TickKit contract (`contract.toml` + `contract.py`)."""
+def init(directory: Annotated[Path, typer.Argument(help="Target dir.")] = Path("figgie")) -> None:
+    """Scaffold a runnable Figgie card-trading contract (`contract.toml` + `contract.py`)."""
     if (directory / "contract.py").exists():
         raise _fail(f"{directory / 'contract.py'} already exists; refusing to overwrite it")
-    name = re.sub(r"\W+", "_", directory.resolve().name).strip("_").lower() or "contract"
+    name = re.sub(r"\W+", "_", directory.resolve().name).strip("_").lower() or "figgie"
     directory.mkdir(parents=True, exist_ok=True)
-    for file_name, text in SCAFFOLD.items():
-        (directory / file_name).write_text(text.replace("{name}", name), encoding="utf-8")
-    typer.echo(f"Next: loop run {directory} -s 2@policy:random && loop inspect latest")
+    (directory / "contract.toml").write_text(SCAFFOLD_TOML.replace("{name}", name), "utf-8")
+    body = _figgie_template().replace('name = "figgie"', f'name = "{name}"', 1)
+    (directory / "contract.py").write_text(body, encoding="utf-8")
+    typer.echo(f"Next: loop run {directory} -s 4@policy:random && loop inspect latest")
 
 
 @app.command()
