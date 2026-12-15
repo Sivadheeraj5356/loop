@@ -267,8 +267,7 @@ async def _run_one(env_cls: type, trial: Trial, trial_dir: Path, opts: RunOpts,
     """Run one trial (with infra retry) and seal its directory."""
     clocks = {k: v for k, v in opts.limits.items() if k != "max_turns"}
     agents = [agent for _, agent in trial.seats]
-    has_harbor = any(a.startswith("harbor:") for a in agents)
-    if has_harbor:
+    if has_harbor := any(a.startswith("harbor:") for a in agents):
         clocks.setdefault("connect_timeout_sec", 300.0)
     if "human" in agents:  # people think slower than the default 60s trial clock
         clocks.setdefault("trial_timeout_sec", 3600.0)
@@ -359,7 +358,9 @@ def _run_contract(path: Path, opts: RunOpts, *plan: Any) -> list[Outcome]:
         for trial, o in zip(trials, outcomes, strict=True):
             fault = f" fault={o.fault}" if o.fault else ""
             typer.echo(f"{trial.trial_id}: {o.status}{fault} {o.public()['reason']}".rstrip())
-        typer.echo(f"Next: loop inspect {job_dir.name} --lens public")
+        infra = any(o.fault == "infra" for o in outcomes)  # public reasons hide the real cause
+        hint = f"kernel  # or see {job_dir}/job.log" if infra else "public"
+        typer.echo(f"Next: loop inspect {job_dir.name} --lens {hint}")
     return outcomes
 
 
@@ -367,7 +368,7 @@ def _run_contract(path: Path, opts: RunOpts, *plan: Any) -> list[Outcome]:
 def run(
     path: Annotated[Path | None, typer.Argument(help="Contract file/dir or suite.toml.")] = None,
     seat: Annotated[list[str] | None, Opt("--seat", "-s", help=(
-        r"[N@]AGENT, in seat order: policy:random | human | py=<mod>:<fn> | exec:<path> | "
+        r"[N@]AGENT, in seat order: policy:random | human | py=<mod>:<fn> | exec:<cmd> | "
         r"harbor:<agent>\[@<env>][=<model>] | anthropic/<m> | openai/<m> | litellm/<m>."))] = None,
     n: Annotated[int, Opt("-n", min=1, help="Number of trials.")] = 1,
     n_concurrent: Annotated[int, Opt(min=1, help="Trials run at once.")] = 1,
@@ -409,15 +410,15 @@ def inspect(target: Target, as_json: AsJson = False,
     except ValueError as exc:
         raise _fail(str(exc)) from exc
     if as_json:
-        typer.echo(json.dumps({"job": job, "lens": lens, "trials": trials}))
-    else:
-        for trial in trials:
-            result = trial["result"] or {"status": "unsealed"}
-            typer.echo(f"{trial['trial_id']}: {result['status']} ({lens} lens)")
-            for e in trial["events"]:
-                typer.echo(f"  {e['seq']:>4} {e['kind']} {json.dumps(e['data'], sort_keys=True)}")
-            for seat_id, rows in trial["calls"].items():
-                typer.echo(f"  {seat_id}: {len(rows)} model call(s) in seats/{seat_id}/calls.jsonl")
+        return typer.echo(json.dumps({"job": job, "lens": lens, "trials": trials}))
+    for trial in trials:
+        result = trial["result"] or {"status": "unsealed"}
+        reason = result.get("reason") or ""
+        typer.echo(f"{trial['trial_id']}: {result['status']} ({lens} lens) {reason}".rstrip())
+        for e in trial["events"]:
+            typer.echo(f"  {e['seq']:>4} {e['kind']} {json.dumps(e['data'], sort_keys=True)}")
+        for seat_id, rows in trial["calls"].items():
+            typer.echo(f"  {seat_id}: {len(rows)} model call(s) in seats/{seat_id}/calls.jsonl")
 
 
 def _emit_export(target: str, output: Path | None, build: Any) -> None:
@@ -451,14 +452,13 @@ def kit(as_json: AsJson = False) -> None:
     from loop.kit import kit_catalog  # lazy: pulls in pydantic
     catalog = kit_catalog()
     if as_json:
-        typer.echo(json.dumps(catalog))
-    else:
-        for entry in catalog:
-            typer.echo(f"{entry['name']}: {entry['summary']}\n  visibility: {entry['visibility']}")
-            for label in ("options", "actions"):
-                for key, value in entry[label].items():
-                    typer.echo(f"  {label[:-1]} {key}: {value}")
-            typer.echo(textwrap.indent(entry["snippet"], "    "))
+        return typer.echo(json.dumps(catalog))
+    for entry in catalog:
+        typer.echo(f"{entry['name']}: {entry['summary']}\n  visibility: {entry['visibility']}")
+        for label in ("options", "actions"):
+            for key, value in entry[label].items():
+                typer.echo(f"  {label[:-1]} {key}: {value}")
+        typer.echo(textwrap.indent(entry["snippet"], "    "))
 
 
 @app.command()
@@ -483,11 +483,8 @@ def doctor(target: Annotated[str, typer.Argument(help="Subsystem to check ('harb
         raise _fail(f"unknown doctor target {target!r}; expected 'harbor'")
     from loop.harbor import doctor_harbor
     report = asyncio.run(doctor_harbor(l1=not no_l1))
-    if as_json:
-        typer.echo(json.dumps(report))
-    else:
-        for check in report["checks"]:
-            typer.echo(f"[{'ok' if check['ok'] else 'FAIL'}] {check['name']}: {check['detail']}")
+    typer.echo(json.dumps(report) if as_json else "\n".join(
+        f"[{'ok' if c['ok'] else 'FAIL'}] {c['name']}: {c['detail']}" for c in report["checks"]))
     if not report["ok"]:
         raise typer.Exit(1)
 

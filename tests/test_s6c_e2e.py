@@ -575,7 +575,6 @@ def test_cloud_worker_failure_is_sealed_as_an_infra_error(tmp_path: Path) -> Non
     assert "quota exceeded" in result["reason"]
 
 
-@pytest.mark.xfail(strict=True, reason="v0.2.1: infra Next: hint")
 def test_infra_failure_points_first_time_users_at_the_kernel_lens_and_job_log(
         tmp_path: Path) -> None:
     proc = _loop(tmp_path, "run", str(SEALED_BID), "-s", "1@anthropic/claude-haiku-5-5",
