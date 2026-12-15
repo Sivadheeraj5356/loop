@@ -120,7 +120,7 @@ def find_run(runs: Path, target: str) -> Path:
 
 def job_slug(name: str) -> str:
     """A contract name as one safe job-dir component (`a/b` -> `a-b`); the name itself is kept."""
-    return re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip(".-") or "contract"
+    return re.sub(r"[^A-Za-z0-9_-]+", "-", name).strip("-")[:80] or "contract"
 
 
 def trial_dirs(target: Path) -> tuple[str, list[Path]]:
@@ -198,12 +198,13 @@ def read_contract_params(path: Path) -> dict[str, Any]:
         return {}  # a lone `.py` contract never reads a neighbour's contract.toml
     try:
         data = tomllib.loads(toml.read_text(encoding="utf-8"))
-        if isinstance(data.get("contract"), dict) and "params" in data["contract"]:
+        secs = sec if isinstance(sec := data.get("contract"), list) else [sec]
+        if any(isinstance(x, dict) and "params" in x for x in secs):
             raise ValueError("put [params] at top level of contract.toml, not [contract.params]")
         if not isinstance(params := data.get("params", {}), dict):
             raise ValueError("[params] must be a table")
         _dumps(params)  # strict JSON, like state.json: no nan/inf, no TOML dates
-    except (TypeError, ValueError) as exc:
+    except (OSError, RecursionError, TypeError, ValueError) as exc:
         raise ValueError(f"{toml}: {exc}") from exc
     return params
 

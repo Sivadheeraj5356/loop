@@ -888,7 +888,7 @@ async def test_tickkit_doc_teaches_public_roles_and_resume_with_a_runnable_state
         ) -> None:
     (entry,) = [e for e in kit.kit_catalog() if e["name"] == "TickKit"]
     for needle in ("`SeatSpec.role` is PUBLIC", "vis=(seat,)", 'vis="kernel"', "`--from`",
-                   "setup(ctx)", "EMPTY log", "never deal"):
+                   "setup(ctx)", "fresh log", "never deal"):
         assert needle in entry["summary"], needle
     for needle in ("(TickState)", "ctx.trial.params", 'ctx.rng("deal", 0)', 'emit("brief"',
                    "vis=(", "self.ledger.balances["):
@@ -906,7 +906,8 @@ async def test_tickkit_doc_teaches_public_roles_and_resume_with_a_runnable_state
                              on_pause=saved.append)
     assert paused.status == "paused", paused
     again: list[Event] = []
-    done = await run_trial(contract(), trial, runners, again.append, initial_state=saved[0])
+    resumed = Trial("t1", "snippet", {"cash": 5}, 999, "g1", tuple((s, "x") for s in seats))
+    done = await run_trial(contract(), resumed, runners, again.append, initial_state=saved[0])
     assert done.status == "completed", done
     briefs = [[(e.vis, e.data) for e in log if e.kind == "brief"] for log in (first, again)]
     assert briefs[0] and briefs[0] == briefs[1]  # re-emitted from the restored state

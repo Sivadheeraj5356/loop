@@ -749,6 +749,7 @@ def test_namespaced_contract_name_gets_a_flat_job_dir_but_keeps_its_logical_name
 
     assert job_slug("classics/lmsr_prediction_market") == "classics-lmsr_prediction_market"
     assert job_slug("../../etc") == "etc" and job_slug("/") == "contract"
+    assert job_slug("a/../b") == "a-b" and len(job_slug("x" * 260)) == 80
     assert job_slug("a b\x00c") == "a-b-c" and job_slug("sealed_bid") == "sealed_bid"
     contract = _helped_dir(tmp_path, "demo", 1)
     (contract / "contract.py").write_text(HELPER_PY.format(name="classics/demo_market"))
@@ -759,6 +760,40 @@ def test_namespaced_contract_name_gets_a_flat_job_dir_but_keeps_its_logical_name
     assert seen["job"] == job.name and seen["trials"][0]["result"]["status"] == "completed"
     config = json.loads((job / "config.json").read_text())
     assert config["contract"]["name"] == config["trials"][0]["contract"] == "classics/demo_market"
+
+
+def test_sibling_isolation_handles_symlinks_namespace_pkgs_and_never_purges_loop_or_venv(
+        tmp_path: Path) -> None:
+    # 1. PEP 420 namespace package (`helpers/util.py`, no `__init__.py`) + symlinked contract entry
+    ns_body = (
+        "from helpers import util\n"
+        "from loop.core import Outcome, SeatSpec\n"
+        "from loop.kit import Action, TickKit\n"
+        "class Go(Action):\n    x: int = 0\n"
+        "class C(TickKit):\n    name, actions = {name!r}, (Go,)\n"
+        "    def seats(self, params): return (SeatSpec('a', 'p'), SeatSpec('b', 'p'))\n"
+        "    def step(self, s, a, r, e): return Outcome('completed', None, {{'v': util.V}})\n"
+    )
+    for tag, val in (("one", 1), ("two", 2)):
+        d = tmp_path / "real" / tag
+        (d / "helpers").mkdir(parents=True)
+        (d / "helpers" / "util.py").write_text(f"V = {val}\n")
+        (d / "contract.py").write_text(ns_body.format(name=tag))
+        (tmp_path / f"link_{tag}.py").symlink_to(d / "contract.py")
+    (tmp_path / "suite.toml").write_text('contracts = ["link_one.py", "link_two.py"]\n')
+    _ok(tmp_path, "run", "suite.toml", *RANDOM, "--quiet")
+    got = {json.loads((j / "config.json").read_text())["contract"]["name"]:
+           _result(j / "trial-000")["metrics"]["v"] for j in _jobs(tmp_path)}
+    assert got == {"one": 1, "two": 2}
+
+    # 2. Running a contract inside a repo root with `.venv`/`src/loop` must never purge loop/venv
+    from loop import cli
+
+    before = set(sys.modules) - {"loop.kit"}
+    saved_path = sys.path[:]
+    cli._purge_siblings(ROOT / "examples" / "sealed_bid.py", saved_path, before)
+    cli._purge_siblings(ROOT / "README.md", saved_path, before)
+    assert "loop.kit" in sys.modules and "pydantic" in sys.modules
 
 
 def test_run_rejects_a_directory_without_a_contract(tmp_path: Path) -> None:

@@ -452,6 +452,7 @@ def test_read_contract_params_reads_top_level_params_for_its_own_contract(tmp_pa
 
 @pytest.mark.parametrize(("toml", "needle"), [
     ('[contract]\nid = "x"\n[contract.params]\nn = 3\n', "top level"),
+    ('[[contract]]\nid = "x"\n[contract.params]\nn = 3\n', "top level"),
     ("params = 3\n", "table"),
     ("[params]\nx = nan\n", "JSON"),
     ("[params]\nx = inf\n", "JSON"),
@@ -460,8 +461,9 @@ def test_read_contract_params_reads_top_level_params_for_its_own_contract(tmp_pa
 ])
 def test_read_contract_params_rejects_misplaced_or_non_json_params(
         tmp_path: Path, toml: str, needle: str) -> None:
-    from loop.store import read_contract_params
+    from loop.store import job_slug, read_contract_params
 
     (tmp_path / "contract.toml").write_text(toml)
     with pytest.raises(ValueError, match=needle):
         read_contract_params(tmp_path)
+    assert ".." not in job_slug("a/../b") and len(job_slug("x" * 300)) <= 80

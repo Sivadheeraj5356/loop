@@ -357,14 +357,14 @@ class TickKit:
     """Tick-scheduled contract base: JSON snapshots, pauses at `ctx.boundary("tick", n)`.
     `SeatSpec.role` is PUBLIC: deal secret roles/clues via vis=(seat,), kernel-only audits via
     vis="kernel". `--from` resume: setup(ctx) runs, saved State & helpers restore, then opening()
-    re-runs into an EMPTY log (re-emit state, never deal). Visibility: `tick` events are public.
+    re-runs into a fresh log (re-emit state, never deal). Visibility: `tick` events are public.
 
         from loop.core import Outcome, SeatSpec
         from loop.kit import Action, AtomicLedger, TickKit, TickState
         class Bid(Action): amount: int  # tool "bid"; a docstring describes it to agents
-        class State(TickState): clue: dict[str, int] = {}  # what a pause saves (+ helpers)
+        class AuctionState(TickState): clue: dict[str, int] = {}  # saved on pause (+ helpers)
         class Auction(TickKit):
-            actions, State = (Bid,), State
+            actions, State = (Bid,), AuctionState
             def seats(self, params): return (SeatSpec("a", "bidder"), SeatSpec("b", "bidder"))
             def setup(self, ctx):  # deal here: on --from, saved State and helpers replace it
                 self.ledger = AtomicLedger({"a": ctx.trial.params.get("cash", 9), "b": 9})

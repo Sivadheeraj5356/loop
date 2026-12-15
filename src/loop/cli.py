@@ -22,17 +22,15 @@ import typer
 from loop import __version__, store
 from loop.core import OBSERVE_SEC, Event, Outcome, SeatRunner, Trial, random_seat, run_trial
 
-RUNS = Path("runs")
+RUNS, Opt = Path("runs"), typer.Option
 LIMITS = {"trial_timeout_sec": float, "connect_timeout_sec": float, "max_turns": int}
 ENV_METHODS = ("seats", "start", "action_specs", "awaiting", "act", "wait", "close")
-Opt = typer.Option
 Target = Annotated[str, typer.Argument(help="Job id, job or trial directory, or 'latest'.")]
 Lens = Annotated[str, Opt(help="public | seat:<id>")]
 AsJson = Annotated[bool, Opt("--json", help="Print one JSON object.")]
 OutFile = Annotated[Path | None, Opt("--output", "-o", help="Write here instead of stdout.")]
-SCAFFOLD = {"contract.toml": '[contract]\nid = "{name}"\nversion = "0.1.0"\n'
-                             'seats = 2  # metadata; seats(params) is authoritative\n'
-                             '# [params]  # optional table passed to seats() & ctx.trial.params\n',
+SCAFFOLD = {"contract.toml": ('[contract]\nid = "{name}"\nversion = "0.1.0"\nseats = 2 # metadata\n'
+                              '# [params]  # optional table for seats() and ctx.trial.params\n'),
             "contract.py": '''\
 """{name}: a 2-seat TickKit contract. Uncomment a helper line to switch it on (see `loop kit`)."""
 from loop.core import Outcome, SeatSpec
@@ -63,8 +61,7 @@ app = typer.Typer(add_completion=False, no_args_is_help=True, help="Run multi-ag
 
 
 @dataclasses.dataclass(frozen=True)
-class RunOpts:
-    """What every trial of one `loop run` shares."""
+class RunOpts:  # shared by every trial of one `loop run`
     limits: dict[str, Any]
     stop_at: tuple[str, Any] | None = None
     unsafe_host_seats: bool = False
@@ -243,17 +240,14 @@ def _plan_trials(env_cls: type, path: Path, seat_flags: list[str], n: int, seed:
     name = getattr(env_cls, "name", env_cls.__name__)
     try:  # a fresh run takes contract.toml [params]; a resumed one keeps its state.json params
         saved = None if from_state is None else store.read_state(from_state)
+        if saved is not None and saved["contract"] != name:
+            raise ValueError(f"state contract {saved['contract']!r} does not match {name!r}")
         params = store.read_contract_params(path) if saved is None else saved["params"]
+        seats = _bind_seats([s.seat_id for s in env_cls().seats(params)], seat_flags)
     except ValueError as exc:
         raise _fail(str(exc)) from exc
-    if saved is not None and saved["contract"] != name:
-        raise _fail(f"state contract {saved['contract']!r} does not match {name!r}")
     initial, from_ref = (saved["env_state"], str(from_state)) if saved else (None, None)
     base_seed = saved["seed"] if saved and seed is None else seed or 0
-    try:
-        seats = _bind_seats([s.seat_id for s in env_cls().seats(params)], seat_flags)
-    except ValueError as exc:  # e.g. a seat_id that is not a safe path component
-        raise _fail(str(exc)) from exc
     trials = [Trial(f"trial-{i:03d}", name, params, base_seed if from_ref else base_seed + i,
                     "main" if (from_ref is None or n == 1) else f"g{i}", seats, from_state=from_ref)
               for i in range(n)]
@@ -276,11 +270,10 @@ async def _run_one(env_cls: type, trial: Trial, trial_dir: Path, opts: RunOpts,
             (directory / "seats" / seat_id).mkdir(parents=True)
         runners = {s: _runner(a, directory, opts, env_cls, bridge) for s, a in trial.seats}
         with store.EventWriter(directory / store.EVENTS_FILE) as writer:
-            def sink(event: Event) -> None:
-                writer.append(event)
-                if live and event.vis == "public":  # the live stream is public-lens only
-                    typer.echo(
-                        f"[{trial.trial_id}] {event.kind} {json.dumps(event.data, sort_keys=True)}")
+            def sink(e: Event) -> None:
+                writer.append(e)
+                if live and e.vis == "public":  # the live stream is public-lens only
+                    typer.echo(f"[{trial.trial_id}] {e.kind} {json.dumps(e.data, sort_keys=True)}")
             def on_pause(state: dict[str, Any]) -> None:
                 store.write_state(directory, contract=trial.contract, params=trial.params,
                                   seed=trial.seed, env_state=state, boundary=boundary)
@@ -363,6 +356,21 @@ def _run_contract(path: Path, opts: RunOpts, *plan: Any) -> list[Outcome]:
     return outcomes
 
 
+def _purge_siblings(contract: Path, old_path: list[str], before: set[str]) -> None:
+    """Restore `sys.path` and drop only new modules loaded from `contract`'s resolved dir."""
+    sys.path[:] = old_path
+    root = (contract / "contract.py" if contract.is_dir() else contract).resolve().parent
+    skip = [Path(p).resolve() for p in (sys.prefix, sys.base_prefix, Path(store.__file__).parent)]
+    skip += [q for e in old_path if e and root in (q := Path(e).resolve()).parents]
+    for name in set(sys.modules) - before:
+        if name != "loop" and not name.startswith("loop."):
+            mod = sys.modules[name]
+            raw = [f] if (f := getattr(mod, "__file__", None)) else getattr(mod, "__path__", ())
+            if any((p := Path(x).resolve()).is_relative_to(root)
+                   and not any(p.is_relative_to(s) for s in skip) for x in raw if x):
+                del sys.modules[name]
+
+
 @app.command()
 def run(
     path: Annotated[Path | None, typer.Argument(help="Contract file/dir or suite.toml.")] = None,
@@ -377,8 +385,7 @@ def run(
     stop_at: Annotated[str | None, Opt(help="Pause at label=value and write state.json.")] = None,
     from_state: Annotated[Path | None, Opt("--from", help="Resume a trial dir/state.json.")] = None,
     limit: Annotated[list[str] | None, Opt(help=f"k=v; keys: {', '.join(LIMITS)}.")] = None,
-    unsafe_host_seats: Annotated[bool, Opt(
-        "--unsafe-host-seats", help="Allow unsandboxed exec: seats with free text.")] = False,
+    unsafe_host_seats: Annotated[bool, Opt("--unsafe-host-seats", help="Unsandboxed exec")] = False,
     quiet: Annotated[bool, Opt("--quiet", help="No live event stream or summary.")] = False,
     plan_only: Annotated[bool, Opt("--plan-only", help="Print the plan; run nothing.")] = False,
     single_trial: Annotated[Path | None, Opt(hidden=True)] = None,
@@ -398,12 +405,8 @@ def run(
         saved = sys.path[:], set(sys.modules)
         try:
             outcomes += _run_contract(contract, opts, seat, n, seed, from_state, swap)
-        finally:  # forget its sibling modules: the suite's next contract may reuse their names
-            sys.path[:], root = saved[0], (contract if contract.is_dir() else contract.parent)
-            for name in set(sys.modules) - saved[1]:  # only new modules from the contract's dir
-                file = getattr(sys.modules[name], "__file__", None)
-                if file and Path(file).resolve().is_relative_to(root.resolve()):
-                    del sys.modules[name]
+        finally:
+            _purge_siblings(contract, *saved)
     if any(o.status == "error" for o in outcomes):
         raise typer.Exit(1)
 
