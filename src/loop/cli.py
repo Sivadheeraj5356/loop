@@ -100,8 +100,18 @@ def _parse_limits(pairs: list[str]) -> dict[str, Any]:
     return limits
 
 
-def _runner(agent: str, trial_dir: Path, limits: dict[str, Any]) -> SeatRunner:
-    """Resolve a seat binding: `policy:random`, `py:<module>:<attr>` or an LLM model."""
+def _parse_harbor(spec: str) -> tuple[str, str, str | None]:
+    """Parse `harbor:<agent>[@<env>][=<model>]` into `(agent, env, model)`."""
+    head, _, model = spec[7:].partition("=")
+    agent, _, env = head.partition("@")
+    if not agent:
+        raise ValueError(f"bad harbor seat {spec!r}; expected harbor:<agent>[@<env>][=<model>]")
+    return agent, env or "docker", model or None
+
+
+def _runner(agent: str, trial_dir: Path, limits: dict[str, Any], *, bridge: Any = None,
+            free_text: bool = False, unsafe_host_seats: bool = False) -> SeatRunner:
+    """Resolve a seat: `policy:random`, `py:<mod>:<fn>`, `exec:<path>`, `harbor:...` or LLM."""
     if agent == "policy:random":
         return random_seat
     try:
@@ -110,22 +120,39 @@ def _runner(agent: str, trial_dir: Path, limits: dict[str, Any]) -> SeatRunner:
             if os.getcwd() not in sys.path:
                 sys.path.insert(0, os.getcwd())  # like `python -m`: local seat modules import
             return getattr(importlib.import_module(module), attr)
+        if agent.startswith("exec:"):
+            from loop.harbor import make_exec_seat
+
+            return make_exec_seat(bridge, [agent[5:]], trial_dir=trial_dir,
+                                  free_text_contract=free_text,
+                                  unsafe_host_seats=unsafe_host_seats)
+        if agent.startswith("harbor:"):
+            from loop.harbor import make_harbor_seat
+
+            h_agent, h_env, model = _parse_harbor(agent)
+            return make_harbor_seat(bridge, agent=h_agent, env=h_env, model=model,
+                                    trial_dir=trial_dir)
         from loop.llm import make_llm_seat  # lazy: pulls in httpx (and litellm on use)
 
         return make_llm_seat(agent, trial_dir=trial_dir, max_turns=limits.get("max_turns", 8))
-    except (ImportError, AttributeError, ValueError) as exc:
+    except (ImportError, AttributeError, ValueError, TypeError) as exc:
         raise _fail(f"unknown seat agent {agent!r}: {exc}") from exc
 
 
 async def _run_one(env_cls: type, trial: Trial, trial_dir: Path, limits: dict[str, Any],
-                   quiet: bool) -> Outcome:
+                   quiet: bool, unsafe_host_seats: bool) -> Outcome:
     """Run one trial (with infra retry) and seal its directory."""
     clocks = {k: v for k, v in limits.items() if k != "max_turns"}
+    free_text = bool(getattr(env_cls, "free_text", False))
+    needs_mcp = any(a.startswith(("exec:", "harbor:")) for _, a in trial.seats)
+    has_harbor = any(a.startswith("harbor:") for _, a in trial.seats)
 
-    async def attempt(directory: Path) -> Outcome:
+    async def play_with(directory: Path, bridge: Any) -> Outcome:
         for seat_id, _ in trial.seats:
             (directory / "seats" / seat_id).mkdir(parents=True)
-        runners = {s: _runner(agent, directory, limits) for s, agent in trial.seats}
+        runners = {s: _runner(agent, directory, limits, bridge=bridge, free_text=free_text,
+                              unsafe_host_seats=unsafe_host_seats)
+                   for s, agent in trial.seats}
         with EventWriter(directory / EVENTS_FILE) as writer:
 
             def sink(event: Event) -> None:
@@ -136,6 +163,15 @@ async def _run_one(env_cls: type, trial: Trial, trial_dir: Path, limits: dict[st
 
             return await run_trial(env_cls(), trial, runners, sink, **clocks)
 
+    async def attempt(directory: Path) -> Outcome:
+        if not needs_mcp:
+            return await play_with(directory, None)
+        from loop.mcp import MCPBridge
+
+        host = os.environ.get("LOOP_MCP_HOST", "0.0.0.0" if has_harbor else "127.0.0.1")
+        async with MCPBridge(host=host) as bridge:
+            return await play_with(directory, bridge)
+
     outcome = await run_with_retry(attempt, trial_dir)
     trial_dir.mkdir(parents=True, exist_ok=True)
     write_result(trial_dir, outcome, {"loop_version": __version__,
@@ -144,12 +180,13 @@ async def _run_one(env_cls: type, trial: Trial, trial_dir: Path, limits: dict[st
 
 
 async def _run_job(env_cls: type, trials: list[Trial], job_dir: Path, limits: dict[str, Any],
-                   n_concurrent: int, quiet: bool) -> list[Outcome]:
+                   n_concurrent: int, quiet: bool, unsafe_host_seats: bool) -> list[Outcome]:
     gate = asyncio.Semaphore(n_concurrent)
 
     async def gated(trial: Trial) -> Outcome:
         async with gate:
-            return await _run_one(env_cls, trial, job_dir / trial.trial_id, limits, quiet)
+            return await _run_one(env_cls, trial, job_dir / trial.trial_id, limits, quiet,
+                                  unsafe_host_seats)
 
     return list(await asyncio.gather(*(gated(t) for t in trials)))
 
@@ -157,14 +194,19 @@ async def _run_job(env_cls: type, trials: list[Trial], job_dir: Path, limits: di
 @app.command()
 def run(
     path: Annotated[Path, typer.Argument(help="Contract file defining one Environment class.")],
-    seat: Annotated[list[str], typer.Option("--seat", "-s", help="[N@]AGENT, in seat order: "
-                    "policy:random | py=<module>:<fn> | anthropic/<m> | openai/<m> | litellm/<m>."
-                    )],
+    seat: Annotated[list[str], typer.Option(
+        "--seat", "-s",
+        help="[N@]AGENT, in seat order: policy:random | py=<mod>:<fn> | exec:<path> | "
+             "harbor:<agent>[@<env>][=<model>] | anthropic/<m> | openai/<m> | litellm/<m>.",
+    )],
     n: Annotated[int, typer.Option("-n", min=1, help="Number of trials.")] = 1,
     n_concurrent: Annotated[int, typer.Option(min=1, help="Trials run at once.")] = 1,
     seed: Annotated[int, typer.Option(help="Base seed; trial i uses seed+i.")] = 0,
     limit: Annotated[list[str] | None, typer.Option(
         help="k=v; keys: trial_timeout_sec, connect_timeout_sec, max_turns.")] = None,
+    unsafe_host_seats: Annotated[bool, typer.Option(
+        "--unsafe-host-seats",
+        help="Allow unsandboxed exec: seats on contracts with free-text comms.")] = False,
     quiet: Annotated[bool, typer.Option("--quiet", help="No live event stream.")] = False,
     plan_only: Annotated[bool, typer.Option("--plan-only", help="Print the plan; run nothing."
                                             )] = False,
@@ -173,6 +215,7 @@ def run(
     env_cls = _load_env_class(path)
     limits = _parse_limits(limit or [])
     name, params = getattr(env_cls, "name", env_cls.__name__), {}
+    free_text = bool(getattr(env_cls, "free_text", False))
     try:
         seats = _bind_seats([s.seat_id for s in env_cls().seats(params)], seat)
     except ValueError as exc:  # e.g. a seat_id that is not a safe path component
@@ -186,11 +229,12 @@ def run(
         typer.echo(json.dumps(config, indent=2))
         return
     for agent in {agent for _, agent in seats}:  # fail on a bad binding before any trial starts
-        _runner(agent, job_dir, limits)
+        _runner(agent, job_dir, limits, free_text=free_text, unsafe_host_seats=unsafe_host_seats)
     job_dir.mkdir(parents=True)
     write_json(job_dir / "config.json", config)
     log_line(job_dir, f"job start: {n} trial(s) of {name}")
-    outcomes = asyncio.run(_run_job(env_cls, trials, job_dir, limits, n_concurrent, quiet))
+    outcomes = asyncio.run(_run_job(env_cls, trials, job_dir, limits, n_concurrent, quiet,
+                                    unsafe_host_seats))
     counts = dict(Counter(o.status for o in outcomes))
     log_line(job_dir, f"job end: {counts}")
     write_json(job_dir / "result.json", {
@@ -258,6 +302,28 @@ def inspect(
             typer.echo(f"  {event['seq']:>4} {event['kind']} {data}")
         for seat_id, rows in trial["calls"].items():
             typer.echo(f"  {seat_id}: {len(rows)} model call(s) in seats/{seat_id}/calls.jsonl")
+
+
+@app.command()
+def doctor(
+    target: Annotated[str, typer.Argument(help="Subsystem to check ('harbor').")] = "harbor",
+    no_l1: Annotated[bool, typer.Option("--no-l1", help="Skip the live L1 sandbox probe.")] = False,
+    as_json: Annotated[bool, typer.Option("--json", help="Print one JSON object.")] = False,
+) -> None:
+    """Verify local prerequisites for running external seat harnesses."""
+    if target != "harbor":
+        raise _fail(f"unknown doctor target {target!r}; expected 'harbor'")
+    from loop.harbor import doctor_harbor
+
+    report = asyncio.run(doctor_harbor(l1=not no_l1))
+    if as_json:
+        typer.echo(json.dumps(report))
+    else:
+        for check in report["checks"]:
+            mark = "ok" if check["ok"] else "FAIL"
+            typer.echo(f"[{mark}] {check['name']}: {check['detail']}")
+    if not report["ok"]:
+        raise typer.Exit(1)
 
 
 def main() -> None:
