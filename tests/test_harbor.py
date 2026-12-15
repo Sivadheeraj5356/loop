@@ -460,6 +460,51 @@ async def test_exec_seat_never_outlives_the_trial(tmp_path: Path) -> None:
             _kill_all([int(pidfile.read_text())])
 
 
+async def _play_seat_spec(tmp_path: Path, spec: str) -> tuple[Any, Any]:
+    from loop.core import random_seat, run_trial
+    from loop.harbor import make_seat
+    from loop.mcp import MCPBridge
+
+    contract = _sealed_bid().SealedBidEnv()
+    async with MCPBridge() as bridge:
+        runner = make_seat(spec, bridge, trial_dir=_trial_dir(tmp_path))
+        async with asyncio.timeout(120):
+            outcome = await run_trial(contract, _trial("exec"),
+                                      {"seat_0": runner, "seat_1": random_seat}, lambda e: None,
+                                      trial_timeout_sec=60.0, connect_timeout_sec=60.0)
+    return outcome, contract
+
+
+@pytest.mark.xfail(strict=True, reason="v0.2.1: exec:<cmd> argv splitting")
+async def test_exec_spec_splits_a_multi_arg_command(tmp_path: Path) -> None:
+    cmd = shlex.join([sys.executable, str(FIXTURES / "mcp_bot.py"), "--amount", "41"])
+    outcome, contract = await _play_seat_spec(tmp_path, f"exec:{cmd}")
+    assert outcome.status == "completed", outcome
+    assert contract.bids["seat_0"] == 41
+
+
+async def test_exec_spec_keeps_an_unquoted_path_with_spaces_whole(tmp_path: Path) -> None:
+    bots = tmp_path / "my bots"
+    bots.mkdir()
+    bot = _sh(bots / "bidder bot", sys.executable, str(FIXTURES / "mcp_bot.py"), "--amount", "9")
+    outcome, contract = await _play_seat_spec(tmp_path, f"exec:{bot}")
+    assert outcome.status == "completed", outcome
+    assert contract.bids["seat_0"] == 9
+
+
+@pytest.mark.xfail(strict=True, reason="v0.2.1: exec:<cmd> argv splitting")
+@pytest.mark.parametrize("cmd,match", [("", "needs a command"), ("   ", "needs a command"),
+                                       ('python3 "bot.py', "No closing quotation")])
+async def test_exec_spec_rejects_empty_and_malformed_commands(tmp_path: Path, cmd: str,
+                                                              match: str) -> None:
+    from loop.harbor import make_seat
+    from loop.mcp import MCPBridge
+
+    async with MCPBridge() as bridge:
+        with pytest.raises(ValueError, match=match):
+            make_seat(f"exec:{cmd}", bridge, trial_dir=tmp_path)
+
+
 # --------------------------------------------------------------------- doctor_harbor
 
 
