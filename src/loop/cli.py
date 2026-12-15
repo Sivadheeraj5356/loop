@@ -40,6 +40,8 @@ SCAFFOLD_TOML = ('# loop terminology: multi-agent games are "contracts" (never "
                  '[contract]\nid = "{name}"\nversion = "0.1.0"\nseats = {seats}\n'
                  '# [params]\n{params}\n')
 
+MCP_SEATS = ("exec:", "harbor:", "claude-code")  # seats that play over the MCP bridge
+
 PY_SEAT = """py=<mod>:<fn>: a Python seat, `-s py=myseats:play` (cwd is on sys.path). `play` is an
 async callable; loop.core.random_seat is the reference. Whenever obs.action_token is set the seat
 owes a move; ack.status is accepted|rejected (ack.code, ack.reason); stop at obs.status "ended".
@@ -216,7 +218,8 @@ async def _human_seat(seat_id: str, port: Any, _rng: Any) -> None:
 
 
 def _runner(agent: str, tdir: Path, opts: RunOpts, env_cls: type, bridge: Any = None) -> SeatRunner:
-    """Resolve a seat: policy:random, human, py:<mod>:<fn>, exec:/harbor: (MCP) or an LLM."""
+    """Resolve a seat: policy:random, human, py:<mod>:<fn>, exec:/harbor:/claude-code (MCP)
+    or an LLM (`anthropic/<m>[?thinking=adaptive&effort=low]`)."""
     if agent in ("policy:random", "human"):
         return random_seat if agent == "policy:random" else _human_seat
     try:
@@ -224,7 +227,7 @@ def _runner(agent: str, tdir: Path, opts: RunOpts, env_cls: type, bridge: Any = 
             module, _, attr = agent[3:].partition(":")
             sys.path.insert(0, os.getcwd()) if os.getcwd() not in sys.path else None
             return getattr(importlib.import_module(module), attr)
-        if agent.startswith(("exec:", "harbor:")):
+        if agent.startswith(MCP_SEATS):
             from loop.harbor import make_seat
             return make_seat(agent, bridge, trial_dir=tdir,
                              free_text_contract=bool(getattr(env_cls, "free_text", False)),
@@ -310,7 +313,7 @@ async def _run_one(env_cls: type, trial: Trial, trial_dir: Path, opts: RunOpts,
             return await run_trial(env_cls(), trial, runners, sink, stop_at=opts.stop_at,
                                    initial_state=initial_state, on_pause=on_pause, **clocks)
     async def attempt(directory: Path) -> Outcome:
-        if not any(a.startswith(("exec:", "harbor:")) for a in agents):
+        if not any(a.startswith(MCP_SEATS) for a in agents):
             return await play_with(directory, None)
         from loop.mcp import MCPBridge
         host = os.environ.get("LOOP_MCP_HOST", "0.0.0.0" if has_harbor else "127.0.0.1")
@@ -378,10 +381,11 @@ def _run_contract(path: Path, opts: RunOpts, *plan: Any) -> list[Outcome]:
     outcomes = asyncio.run(job)
     store.write_job_result(job_dir, {t.trial_id: o for t, o in zip(trials, outcomes, strict=True)})
     if not opts.quiet:
-        from loop.export import format_metrics_lines
+        from loop.export import clean, format_metrics_lines
         for trial, o in zip(trials, outcomes, strict=True):
             fault = f" fault={o.fault}" if o.fault else ""
-            _say(f"{trial.trial_id}: {o.status}{fault} {o.public()['reason']}".rstrip())
+            _say(f"{trial.trial_id}: {o.status}{fault} (seed={trial.seed}) "
+                 f"{clean(o.public()['reason'])}".rstrip())
             for line in format_metrics_lines(o.public().get("metrics") or {}):
                 _say(line)
         lens = "kernel" if any(o.status == "error" for o in outcomes) else "public"
@@ -412,7 +416,8 @@ def run(
     path: Annotated[Path | None, typer.Argument(help="Contract file/dir or suite.toml.")] = None,
     seat: Annotated[list[str] | None, Opt("--seat", "-s", help=(
         r"[N@]AGENT: policy:random | human | py=<mod>:<fn> (see `loop kit`) | exec:<cmd> | "
-        r"harbor:<agent>\[@<env>][=<model>] | anthropic/<m> | openai/<m> | litellm/<m>."))] = None,
+        r"claude-code[:<model>] | harbor:<agent>\[@<env>][=<model>] | anthropic/<m>[?thinking="
+        r"adaptive&effort=low] | openai/<m> | litellm/<m>."))] = None,
     n: Annotated[int, Opt("-n", min=1, help="Number of trials.")] = 1,
     n_concurrent: Annotated[int, Opt(min=1, help="Trials run at once.")] = 1,
     cloud: Annotated[str | None, Opt(help="A remote worker per trial: daytona|aws|modal.")] = None,
@@ -465,7 +470,8 @@ def inspect(target: Target, as_json: AsJson = False,
         raise _fail(str(exc)) from exc
     if as_json:
         body = [ex.summarize_trial(t) for t in trials] if summary else trials
-        return _say(json.dumps({"job": job, "lens": lens, "trials": body}))
+        agg = {"aggregate": ex.aggregate_metrics(body)} if summary and len(body) > 1 else {}
+        return _say(json.dumps({"job": job, "lens": lens, "trials": body, **agg}))
     for line in ex.render_inspect_text(trials, lens, summary=summary, raw=raw):
         _say(line)
 
@@ -543,14 +549,14 @@ def init(directory: Annotated[Path | None, typer.Argument(help="Target dir.")] =
 
 
 @app.command()
-def doctor(target: Annotated[str, typer.Argument(help="Subsystem ('harbor').")] = "harbor",
+def doctor(target: Annotated[str, typer.Argument(help="Subsystem: harbor | claude.")] = "harbor",
            no_l1: Annotated[bool, Opt("--no-l1", help="Skip live L1 probe.")] = False,
            as_json: AsJson = False) -> None:
     """Verify local prerequisites for running external seat harnesses."""
-    if target != "harbor":
-        raise _fail(f"unknown doctor target {target!r}; expected 'harbor'")
-    from loop.harbor import doctor_harbor
-    rep = asyncio.run(doctor_harbor(l1=not no_l1))
+    if target not in ("harbor", "claude"):
+        raise _fail(f"unknown doctor target {target!r}; expected 'harbor' or 'claude'")
+    from loop.harbor import doctor_claude, doctor_harbor
+    rep = doctor_claude() if target == "claude" else asyncio.run(doctor_harbor(l1=not no_l1))
     typer.echo(json.dumps(rep) if as_json else "\n".join(
         f"[{'ok' if c['ok'] else 'FAIL'}] {c['name']}: {c['detail']}" for c in rep["checks"]))
     if not rep["ok"]:

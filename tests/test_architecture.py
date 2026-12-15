@@ -15,14 +15,14 @@ FILE_LOC_CEILINGS: dict[str, int] = {
     "core.py": 700,
     "store.py": 250,
     "kit.py": 520,
-    "llm.py": 600,
+    "llm.py": 400,
     "mcp.py": 400,
-    "harbor.py": 350,
+    "harbor.py": 440,
     "rl.py": 350,
     "adapter.py": 300,
-    "export.py": 390,
+    "export.py": 440,
     "cloud.py": 250,
-    "cli.py": 560,
+    "cli.py": 580,
 }
 TOTAL_LOC_CEILING = 4650
 BANNED_CLASS_SUFFIXES = ("Manager", "Handler", "Registry")

@@ -89,11 +89,18 @@ def build_harbor_cmd(task_dir: Path, *, env: str, agent: str, trial_name: str, t
 
 
 def _logger(trial_dir: Path, seat_id: str, url: str) -> Callable[[str], None]:
-    """Append token-scrubbed seat lines to the job's `job.log`."""
-    token = url.rsplit("/", 1)[1]
+    """Append token-scrubbed seat stdout lines to `seats/<seat_id>/stdout.log`."""
+    token, path = url.rsplit("/", 1)[1], trial_dir / "seats" / seat_id / "stdout.log"
     def log(text: str) -> None:
-        log_line(trial_dir.parent, f"{trial_dir.name}/{seat_id}: {scrub_text(text, token)}")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(scrub_text(text, token).rstrip("\r\n") + "\n")
     return log
+
+
+def _job_logger(trial_dir: Path, seat_id: str) -> Callable[[str], None]:
+    """Job-level notes (cleanup failures) go to `job.log`, not a seat's stdout."""
+    return lambda text: log_line(trial_dir.parent, f"{trial_dir.name}/{seat_id}: {text}")
 
 
 async def _pump(stream: asyncio.StreamReader, log: Callable[[str], None]) -> None:
@@ -108,12 +115,12 @@ async def _pump(stream: asyncio.StreamReader, log: Callable[[str], None]) -> Non
 
 
 async def _supervise(cmd: list[str], log: Callable[[str], None], stop_wait_sec: float,
-                     env: dict[str, str] | None = None) -> int:
+                     env: dict[str, str] | None = None, cwd: Path | None = None) -> int:
     """Run `cmd` in its own session; teardown sends SIGINT (never SIGTERM), then SIGKILL pgid."""
     try:
         proc = await asyncio.create_subprocess_exec(
             *cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            env=env, start_new_session=True, limit=2 ** 22)
+            env=env, cwd=cwd, start_new_session=True, limit=2 ** 22)
     except OSError as exc:
         raise InfraError(f"cannot launch {cmd[0]}: {exc.strerror}") from exc
     pump = asyncio.ensure_future(_pump(proc.stdout, log))
@@ -160,10 +167,11 @@ def _safe(out_dir: Path, *parts: str) -> Path | None:
     return path if inside and not linked else None
 
 
-def _harbor_error(out_dir: Path, code: int, token: str = "") -> str:
+def _harbor_error(out_dir: Path, code: int, token: str = "", seat_id: str = "") -> str:
     """Harbor `trial.run()` and `oracle` can exit 0 on failure; inspect their files too."""
+    where = f"(see seats/{seat_id}/stdout.log)"
     if code:
-        return f"harbor exited with status {code} (see job.log)"
+        return f"harbor exited with status {code} {where}"
     if result := _safe(out_dir, "result.json"):
         with contextlib.suppress(OSError, ValueError):
             exc = json.loads(result.read_text(encoding="utf-8")).get("exception_info")
@@ -173,7 +181,7 @@ def _harbor_error(out_dir: Path, code: int, token: str = "") -> str:
     if exit_file := _safe(out_dir, "agent", "exit-code.txt"):
         rc = exit_file.read_text(encoding="utf-8", errors="replace").strip()
         if rc and rc != "0":
-            return f"harbor agent exited with status {rc} (see job.log)"
+            return f"harbor agent exited with status {rc} {where}"
     return ""
 
 
@@ -200,11 +208,12 @@ def make_harbor_seat(bridge: MCPBridge, *, agent: str, env: str, trial_dir: Path
                 code = await _supervise(cmd, log, sigint_wait_sec)
             finally:
                 if env == "docker":
-                    await asyncio.to_thread(_compose_down, docker_bin, f"{name}__env", log)
+                    await asyncio.to_thread(_compose_down, docker_bin, f"{name}__env",
+                                            _job_logger(trial_dir, seat_id))
                 if trajectory := _safe(out_dir, "agent", "trajectory.json"):
                     scrub_file(trajectory, trial_dir / "seats" / seat_id / "trajectory.json",
                                url.rsplit("/", 1)[1])
-            if err := _harbor_error(out_dir, code, url.rsplit("/", 1)[1]):
+            if err := _harbor_error(out_dir, code, url.rsplit("/", 1)[1], seat_id):
                 raise InfraError(err)
         finally:
             bridge.revoke(seat_id)
@@ -228,11 +237,15 @@ def _exec_argv(cmd: str) -> list[str]:
 
 def make_seat(spec: str, bridge: MCPBridge, *, trial_dir: Path, free_text_contract: bool = False,
               unsafe_host_seats: bool = False) -> SeatRunner:
-    """A seat from its `-s` spec: `exec:<cmd> [args]` or `harbor:<agent>[@<env>][=<model>]`."""
+    """A seat from its `-s` spec: `exec:<cmd> [args]`, `claude-code[:<model>]` or
+    `harbor:<agent>[@<env>][=<model>]`."""
     if spec.startswith("exec:"):
         return make_exec_seat(bridge, _exec_argv(spec[5:]), trial_dir=trial_dir,
                               free_text_contract=free_text_contract,
                               unsafe_host_seats=unsafe_host_seats)
+    if spec == "claude-code" or spec.startswith("claude-code:"):
+        return make_claude_seat(bridge, model=spec.partition(":")[2] or "haiku",
+                                trial_dir=trial_dir)
     head, eq, model = spec.removeprefix("harbor:").partition("=")
     left, at, right = head.rpartition("@")  # `acp:opencode@1.3.9@docker`: split at the last @
     agent, env = (left, right) if at and (right in ENVS or "@" not in left) else (head, "")
@@ -265,7 +278,65 @@ def make_exec_seat(bridge: MCPBridge, argv: Sequence[str], *, trial_dir: Path,
         finally:
             bridge.revoke(seat_id)
         if code:
-            raise RuntimeError(f"{argv[0]} exited with status {code} (see job.log)")
+            raise RuntimeError(f"{argv[0]} exited with status {code} "
+                               f"(see seats/{seat_id}/stdout.log)")
+
+    return runner
+
+
+CLAUDE_SETTINGS = '{"showThinkingSummaries": true}'
+_CLAUDE_FLAGS = ("--setting-sources", "--strict-mcp-config", "--mcp-config", "--tools",
+                 "--allowedTools", "--system-prompt", "--settings", "--output-format")
+
+
+def claude_env(base: dict[str, str] | None = None) -> dict[str, str]:
+    """`base` (default `os.environ`) minus what would pull `claude` off the subscription."""
+    return {k: v for k, v in (os.environ if base is None else base).items()
+            if k not in ("CLAUDECODE", "ANTHROPIC_API_KEY") and not k.startswith("CLAUDE_CODE_")}
+
+
+def build_claude_cmd(mcp_config: Path, *, model: str, seat_id: str,
+                     claude_bin: str = "claude") -> list[str]:
+    """`claude -p` argv with every host tool off; the capability URL lives only in `mcp_config`."""
+    prompt = f"You are seat `{seat_id}`. Call await_turn now and keep playing until it says ended."
+    return [claude_bin, "-p", prompt, "--setting-sources", "", "--strict-mcp-config",
+            "--mcp-config", str(mcp_config), "--tools", "", "--allowedTools", "mcp__loop",
+            "--system-prompt", INSTRUCTIONS, "--settings", CLAUDE_SETTINGS,
+            "--output-format", "stream-json", "--verbose", "--model", model]
+
+
+def make_claude_seat(bridge: MCPBridge, *, model: str, trial_dir: Path,
+                     claude_bin: str = "claude") -> SeatRunner:
+    """Run `claude -p` on the claude.ai subscription as one seat, in an empty temp cwd.
+
+    `--tools ""` plus `--strict-mcp-config` leave it only the loop tools, so this seat needs no
+    `--unsafe-host-seats`. Its stream-json stdout goes to `seats/<id>/stdout.log`.
+    """
+    if not re.fullmatch(r"[A-Za-z0-9][\w.\[\]:/-]*", model):
+        raise ValueError(f"bad claude-code model {model!r}; expected claude-code[:<model>]")
+    if shutil.which(claude_bin) is None:
+        raise ValueError(f"{claude_bin} is not an executable (try `loop doctor claude`)")
+
+    async def runner(seat_id: str, port: ActionPort, _rng: random.Random) -> None:
+        bridge.register(seat_id, port)
+        work = Path(tempfile.mkdtemp(prefix="loop-claude-"))  # mode 0700
+        try:
+            url = bridge.local_url(seat_id)
+            config = {"mcpServers": {"loop": {"type": "http", "url": url}}}
+            fd = os.open(work / "mcp.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(config, fh)
+            (work / "cwd").mkdir()
+            cmd = build_claude_cmd(work / "mcp.json", model=model, seat_id=seat_id,
+                                   claude_bin=claude_bin)
+            code = await _supervise(cmd, _logger(trial_dir, seat_id, url), EXEC_STOP_SEC,
+                                    claude_env(), work / "cwd")
+        finally:
+            bridge.revoke(seat_id)
+            shutil.rmtree(work, ignore_errors=True)
+        if code:
+            raise RuntimeError(f"claude exited with status {code} "
+                               f"(see seats/{seat_id}/stdout.log)")
 
     return runner
 
@@ -311,7 +382,7 @@ async def _l1(harbor_bin: str, docker_bin: str) -> list[dict[str, Any]]:
                     await seat("doctor", _IdlePort(), random.Random(0))
                 failure = ""
             except (InfraError, TimeoutError) as exc:
-                log = work / "job.log"  # already scrubbed
+                log = work / "doctor" / "seats" / "doctor" / "stdout.log"  # already scrubbed
                 tail = log.read_text(encoding="utf-8").splitlines()[-5:] if log.exists() else []
                 failure = " | ".join([str(exc) or "timed out", *tail])
             unseen = [m for m in _HANDSHAKE if m not in bridge.seen.get("doctor", ())]
@@ -336,4 +407,29 @@ async def doctor_harbor(*, harbor_bin: str = "harbor", docker_bin: str = "docker
     if l1:
         checks += (await _l1(harbor_bin, docker_bin) if all(c["ok"] for c in checks)
                    else [_check("l1_trial", False, "skipped: fix the checks above first")])
+    return {"ok": all(c["ok"] for c in checks), "checks": checks}
+
+
+def doctor_claude(claude_bin: str = "claude") -> dict[str, Any]:
+    """The `claude` binary, the flags the seat passes, and a claude.ai subscription login."""
+    checks = [_probe("claude_version", [claude_bin, "--version"])]
+    if not checks[0]["ok"]:
+        return {"ok": False, "checks": [*checks, _check("claude_auth", False, "skipped")]}
+    checks.append(_probe("claude_flags", [claude_bin, "--help"], _CLAUDE_FLAGS))
+    try:
+        proc = subprocess.run([claude_bin, "auth", "status"], stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=30, env=claude_env())
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        checks.append(_check("claude_auth", False, f"{claude_bin}: {exc}"))
+    else:
+        out = (proc.stdout.strip() or proc.stderr.strip())
+        try:
+            info = json.loads(out)
+        except ValueError:
+            info = {}
+        info = info if isinstance(info, dict) else {}
+        ok = proc.returncode == 0 and info.get("loggedIn", True) is not False
+        detail = (f"logged in via {info.get('authMethod', 'claude')}" if ok else
+                  f"not logged in: run `{claude_bin} auth login` ({out[-200:]})")
+        checks.append(_check("claude_auth", ok, detail))
     return {"ok": all(c["ok"] for c in checks), "checks": checks}

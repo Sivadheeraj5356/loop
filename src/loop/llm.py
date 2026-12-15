@@ -14,11 +14,13 @@ import itertools
 import json
 import os
 import random
+import re
 import time
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qsl
 
 import httpx
 
@@ -320,6 +322,23 @@ async def _decide(chat: Any, seat_id: str, port: ActionPort, token: str,
     return False
 
 
+QUERY_KEYS = ("thinking", "effort")
+
+
+def _split_query(model: str) -> tuple[str, dict[str, str]]:
+    """`<route>/<name>?thinking=adaptive&effort=low` -> (`<route>/<name>`, the two options)."""
+    model, mark, query = model.partition("?")
+    if not mark:
+        return model, {}
+    pairs = parse_qsl(query, keep_blank_values=True, separator="&")
+    keys = [k for k, _ in pairs]
+    if (not pairs or len(set(keys)) != len(keys) or set(keys) - set(QUERY_KEYS)
+            or not all(re.fullmatch(r"[a-z_]+", v) for _, v in pairs)):
+        raise ValueError(f"bad seat options {query!r}; expected thinking=<word>&effort=<word>"
+                         " (each at most once)")
+    return model, dict(pairs)
+
+
 def make_llm_seat(model: str, *, trial_dir: Path, transport: httpx.AsyncBaseTransport | None = None,
                   api_key: str | None = None, thinking: str | None = None,
                   thinking_budget: int | None = None, effort: str | None = None,
@@ -327,9 +346,12 @@ def make_llm_seat(model: str, *, trial_dir: Path, transport: httpx.AsyncBaseTran
     """Build a seat runner for `anthropic/<m>`, `openai/<m>` or `litellm/<m>`.
 
     `thinking="adaptive"` (Claude 4.6+, optionally with `effort`) or the legacy
-    `thinking_budget` turn thinking on. `max_turns` bounds model calls per decision point;
+    `thinking_budget` turn thinking on (as does `?thinking=adaptive&effort=low` on the model
+    string). `max_turns` bounds model calls per decision point;
     a seat that exhausts it returns, which voids the trial if the seat still owes a move.
     """
+    model, opts = _split_query(model)
+    thinking, effort = opts.get("thinking", thinking), opts.get("effort", effort)
     route, _, name = model.partition("/")
     if route not in ROUTES or not name:
         raise ValueError(f"model must be <{'|'.join(ROUTES)}>/<name>, got {model!r}")

@@ -23,7 +23,7 @@ from typing import Any, Literal, Protocol, get_args
 
 EVENTS_VERSION = "loop-events/1"
 OBSERVE_SEC = 30.0  # how long an idle driven seat long-polls `observe()`
-SEAT_GRACE_SEC = 0.5  # time seats get to see "ended" before being cancelled
+SEAT_GRACE_SEC = 3.0  # max wait for seats (MCP, claude -p) to see "ended" and exit cleanly
 
 _SEAT_ID = r"[a-z0-9][a-z0-9_-]{0,47}"  # also a safe path component: no "/", no ".."
 _LENS = re.compile(rf"public|seat:({_SEAT_ID})")
@@ -621,8 +621,9 @@ async def _play(port: MediatedPort, runners: dict[str, SeatRunner], trial_timeou
         trial.seed, trial.branch, "seat", s + salt))) for s in port.specs}
     try:
         outcome = await _referee(port, tasks, trial_timeout_sec, connect_timeout_sec)
-        port.end()
-        await asyncio.wait(tasks.values(), timeout=SEAT_GRACE_SEC)
+        port.end()  # wakes every waiting observe() with status "ended"
+        if pending := [t for t in tasks.values() if not t.done()]:  # fast seats exit in <1ms
+            await asyncio.wait(pending, timeout=SEAT_GRACE_SEC)
     finally:  # however the trial ended, no seat outlives it
         port.end()
         for task in tasks.values():

@@ -10,7 +10,10 @@ from __future__ import annotations
 import html
 import importlib.resources
 import json
+import math
 import os
+import re
+import statistics
 import tempfile
 from collections import Counter
 from pathlib import Path
@@ -21,7 +24,8 @@ from loop.core import Event, redact, scrub_tokens
 from loop.store import EVENTS_FILE, read_events, read_jsonl, read_result, trial_dirs
 
 ATIF_VERSION = "ATIF-v1.8"
-SIDECARS = ("trajectory.json", "calls.jsonl", "turns.jsonl")
+SIDECARS = ("trajectory.json", "calls.jsonl", "turns.jsonl", "stdout.log")
+STDOUT_TAIL = 2000  # lines of a seat's stdout.log a replay embeds
 
 # ------------------------------------------------ vendored ATIF-v1.8 schema
 # Mirrors Harbor's pydantic models (`harbor/models/trajectories/*.py`, all `extra="forbid"`).
@@ -134,8 +138,12 @@ def _sidecars(trial_dir: Path, seat_id: str) -> dict[str, Any]:
         if any(p.is_symlink() for p in (seat_dir.parent, seat_dir, path)):
             raise ValueError(f"refusing symlinked seat log: {path}")
         if path.is_file():
-            raw = (read_jsonl(path) if name.endswith(".jsonl")
-                   else json.loads(path.read_text(encoding="utf-8")))
+            if name.endswith(".log"):  # plain text lines, never parsed or executed
+                lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+                raw: Any = lines[-STDOUT_TAIL:]
+            else:
+                raw = (read_jsonl(path) if name.endswith(".jsonl")
+                       else json.loads(path.read_text(encoding="utf-8")))
             out[name] = _scrub(raw)
     return out
 
@@ -218,13 +226,11 @@ def render_html(target: Path, lens: str = "public") -> str:
             entry["sidecars"] = _sidecars(trial_dir, seat_id)
         trials.append(entry)
     page = _viewer_template()
-    for token, value in (("__LOOP_JOB__", html.escape(job_id)),
-                         ("__LOOP_LENS__", html.escape(lens)),
-                         ("__LOOP_COUNT__", str(len(trials))),
-                         ("__LOOP_VERSION__", html.escape(__version__))):
-        page = page.replace(token, value)
-    return page.replace("__LOOP_DATA__",
-                        _inert_json({"job_id": job_id, "lens": lens, "trials": trials}))
+    fill = {"JOB": html.escape(job_id), "LENS": html.escape(lens), "COUNT": str(len(trials)),
+            "VERSION": html.escape(__version__),
+            "DATA": _inert_json({"job_id": job_id, "lens": lens, "trials": trials})}
+    # One pass: a value (a job dir named `__LOOP_DATA__`) is never itself scanned for tokens.
+    return re.sub(r"__LOOP_(JOB|LENS|COUNT|VERSION|DATA)__", lambda m: fill[m[1]], page)
 
 
 # ------------------------------------------------ terminal formatting (human + AI)
@@ -243,6 +249,16 @@ def _paint(text: str, style: str, color: bool) -> str:
     return f"{_ANSI[style]}{text}{_ANSI['reset']}" if color and style in _ANSI else text
 
 
+_CONTROL = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+_NAMED = {"\n": "\\n", "\r": "\\r", "\t": "\\t"}
+
+
+def clean(text: Any) -> str:
+    """`text` with every control character (ANSI/OSC escapes, newlines, C1) made visible, so
+    untrusted event text can neither forge terminal lines nor drive the terminal."""
+    return _CONTROL.sub(lambda m: _NAMED.get(m[0], f"\\x{ord(m[0]):02x}"), str(text))
+
+
 def _short(val: Any, limit: int = 64) -> str:
     if isinstance(val, bool) or val is None:
         return str(val).lower()
@@ -251,6 +267,7 @@ def _short(val: Any, limit: int = 64) -> str:
     if isinstance(val, int):
         return str(val)
     raw = val if isinstance(val, str) else json.dumps(val, sort_keys=True, separators=(",", ":"))
+    raw = clean(raw)
     return raw if len(raw) <= limit else raw[:limit - 3] + "..."
 
 
@@ -258,6 +275,7 @@ def format_event_line(kind: str, data: dict[str, Any], *, seat: str | None = Non
                       seq: int | None = None, prefix: str = "", color: bool | None = None) -> str:
     """Format one event cleanly for human or AI terminal reading (no noisy raw JSON wall)."""
     c = use_color() if color is None else color
+    kind, seat, prefix = clean(kind), None if seat is None else clean(seat), clean(prefix)
     head = f"[{prefix}] " if prefix else (f"  {seq:>4} " if seq is not None else "  ")
     if kind == "tick":
         awaiting = data.get("awaiting")
@@ -268,7 +286,8 @@ def format_event_line(kind: str, data: dict[str, Any], *, seat: str | None = Non
             else "green" if any(w in kind for w in ("trade", "settle", "end", "win", "deal"))
             else "cyan")
     who = f"{seat} " if seat else ""
-    pairs = " ".join(f"{k}={_short(v)}" for k, v in data.items())
+    pairs = " ".join(f"{clean(k)}={_short(v)}" for k, v in data.items()
+                     if not (k == "seat" and v == seat))
     return f"{head}{_paint(kind, tone, c)} {_paint(who, 'bold', c)}{pairs}".rstrip()
 
 
@@ -277,7 +296,7 @@ def format_metrics_lines(metrics: dict[str, Any], *, color: bool | None = None) 
     if not metrics:
         return []
     c = use_color() if color is None else color
-    items = [f"{k}={_short(v, 28)}" for k, v in sorted(metrics.items())]
+    items = [f"{clean(k)}={_short(v, 28)}" for k, v in sorted(metrics.items())]
     width = min(max(len(x) for x in items) + 2, 34)
     rows = ["  " + "".join(cell.ljust(width) for cell in items[i:i + 3]).rstrip()
             for i in range(0, len(items), 3)]
@@ -293,11 +312,13 @@ def format_calls_lines(calls: dict[str, list[dict[str, Any]]], *, color: bool = 
         cached = sum(int(r.get("cached_tokens") or 0) for r in rows)
         pct = f" ({round(100 * cached / pt)}% cached)" if pt and cached else ""
         tok = f" · {pt} in{pct}, {ct} out" if (pt or ct) else ""
+        seat_id = clean(seat_id)
         lines.append(_paint(f"  {seat_id}: {len(rows)} model call(s){tok}", "bold", color))
         for idx, row in enumerate(rows[:12], 1):
             note = row.get("reasoning") or row.get("thinking") or row.get("text") or ""
-            snippet = f" — {_short(str(note).splitlines()[0], 72)}" if str(note).strip() else ""
-            line = f"    #{idx} {row.get('model', '')}{snippet}".rstrip()
+            first = str(note).strip().splitlines()[0] if str(note).strip() else ""
+            snippet = f" — {_short(first, 72)}" if first else ""
+            line = f"    #{idx} {clean(row.get('model', ''))}{snippet}".rstrip()
             lines.append(_paint(line, "dim", color))
         if len(rows) > 12:
             tail = f"    ... +{len(rows) - 12} more in seats/{seat_id}/calls.jsonl"
@@ -321,6 +342,35 @@ def summarize_trial(view: dict[str, Any]) -> dict[str, Any]:
             "event_counts": dict(sorted(counts.items())), "calls": calls_summary}
 
 
+def aggregate_metrics(trials: list[dict[str, Any]]) -> dict[str, Any]:
+    """Per-numeric-metric mean, sample std, min, max and n over the completed trials.
+
+    Takes `summarize_trial` digests or `trial_view` dicts (a raw trial's metrics live in its
+    `result`).
+    """
+    def metrics_of(t: dict[str, Any]) -> tuple[str | None, dict[str, Any]]:
+        r = t["result"] if "result" in t else t
+        return (r or {}).get("status"), (r or {}).get("metrics") or {}
+    cols: dict[str, list[float]] = {}
+    for status, metrics in map(metrics_of, trials):
+        for k, v in (metrics.items() if status == "completed" else ()):
+            if isinstance(v, int | float) and not isinstance(v, bool) and math.isfinite(v):
+                cols.setdefault(k, []).append(float(v))
+    stats = {k: {"mean": statistics.fmean(xs), "std": statistics.stdev(xs) if len(xs) > 1 else 0.0,
+                 "min": min(xs), "max": max(xs), "n": len(xs)} for k, xs in sorted(cols.items())}
+    done = sum(metrics_of(t)[0] == "completed" for t in trials)
+    return {"trials": len(trials), "completed": done, "metrics": stats}
+
+
+def format_aggregate_lines(agg: dict[str, Any]) -> list[str]:
+    """The `aggregate (N trials):` block of `loop inspect --summary`."""
+    lines = [f"aggregate ({agg['trials']} trials, {agg['completed']} completed):"]
+    lines += [f"  {clean(k)}: mean={_short(m['mean'])} std={_short(m['std'])} "
+              f"min={_short(m['min'])} max={_short(m['max'])} n={m['n']}"
+              for k, m in agg["metrics"].items()]
+    return lines
+
+
 def render_inspect_text(trials: list[dict[str, Any]], lens: str, *, summary: bool = False,
                         raw: bool = False, color: bool | None = None) -> list[str]:
     """Render `loop inspect` human-readable output (preserving exact line-0 status contract)."""
@@ -328,19 +378,23 @@ def render_inspect_text(trials: list[dict[str, Any]], lens: str, *, summary: boo
     lines: list[str] = []
     for t in trials:
         r = t["result"] or {"status": "unsealed"}
-        head = f"{t['trial_id']}: {r['status']} ({lens} lens) {r.get('reason') or ''}".rstrip()
+        head = clean(f"{t['trial_id']}: {r['status']} ({lens} lens) "
+                     f"{r.get('reason') or ''}").rstrip()
         lines.append(head)
         lines.extend(format_metrics_lines(r.get("metrics") or {}, color=c))
         if summary:
             counts = Counter(e["kind"] for e in t["events"])
-            lines.append("  events: " + ", ".join(f"{k}={v}" for k, v in sorted(counts.items())))
+            lines.append("  events: " + ", ".join(f"{clean(k)}={v}"
+                                                 for k, v in sorted(counts.items())))
         elif raw:
-            lines.extend(f"  {e['seq']:>4} {e['kind']} {json.dumps(e['data'], sort_keys=True)}"
-                         for e in t["events"])
+            lines.extend(f"  {e['seq']:>4} {clean(e['kind'])} "
+                         f"{json.dumps(e['data'], sort_keys=True)}" for e in t["events"])
         else:
             lines.extend(format_event_line(e["kind"], e["data"], seat=e.get("seat"),
                                            seq=e["seq"], color=c) for e in t["events"])
         lines.extend(format_calls_lines(t["calls"], color=c))
+    if summary and len(trials) > 1:
+        lines.extend(format_aggregate_lines(aggregate_metrics(trials)))
     return lines
 
 

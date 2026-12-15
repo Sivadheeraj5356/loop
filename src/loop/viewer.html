@@ -254,7 +254,9 @@ function renderSparks(t) {
     const box = el("div", "spark");
     const top = el("div", "spark-top");
     top.append(el("span", "", name), el("b", "", fmtVal(arr[0]) + " -> " + fmtVal(arr[arr.length - 1])));
-    const lo = Math.min(...arr), hi = Math.max(...arr), span = hi - lo || 1;
+    let lo = arr[0], hi = arr[0];  // plain loop: a huge event log must never throw RangeError
+    for (const v of arr) { if (v < lo) lo = v; if (v > hi) hi = v; }
+    const span = hi - lo || 1;
     const cv = el("canvas"); cv.width = 200; cv.height = 42;
     const ctx = cv.getContext("2d");
     const pts = arr.map((v, i) => [4 + i / (arr.length - 1) * 192, 36 - (v - lo) / span * 30]);
@@ -327,16 +329,63 @@ function renderTimeline() {
   tickLabel.textContent = activeTick === null ? `All (${chaps.length} sections)` : `${chaps[activeTick].label} (${activeTick + 1}/${chaps.length})`;
 }
 
+// A seat's stdout.log: claude-code stream-json lines render as text/thinking/tool_use/result;
+// anything else (plain logs, malformed JSON) falls back to the raw line.
+function streamParts(obj) {
+  const out = [];
+  if (obj.type === "assistant" || obj.type === "user") {
+    const content = obj.message && obj.message.content;
+    for (const b of Array.isArray(content) ? content : []) {
+      if (b.type === "text" && b.text) out.push(["text", b.text]);
+      else if (b.type === "thinking" && (b.thinking || b.summary)) out.push(["thinking", b.thinking || b.summary]);
+      else if (b.type === "tool_use") out.push(["tool_use", `${b.name || "tool"} ${JSON.stringify(b.input || {})}`]);
+      else if (b.type === "tool_result") out.push(["tool_result", typeof b.content === "string" ? b.content : JSON.stringify(b.content)]);
+    }
+  } else if (obj.type === "result") {
+    const u = obj.usage || {}, bits = [];
+    if (obj.subtype) bits.push(String(obj.subtype));
+    if (obj.num_turns !== undefined) bits.push(`${obj.num_turns} turns`);
+    if (u.input_tokens !== undefined) bits.push(`${u.input_tokens} in`);
+    if (u.output_tokens !== undefined) bits.push(`${u.output_tokens} out`);
+    if (obj.total_cost_usd !== undefined) bits.push(`$${Number(obj.total_cost_usd).toFixed(4)}`);
+    if (obj.duration_ms !== undefined) bits.push(`${(obj.duration_ms / 1000).toFixed(1)}s`);
+    out.push(["result", bits.join(" · ") + (obj.result ? " — " + obj.result : "")]);
+  }
+  return out;
+}
+
+function renderStdout(pane, lines) {
+  const box = el("div", "call-card");
+  const meta = el("div", "call-meta");
+  meta.append(el("b", "", "Seat stdout"), el("span", "pill", `${lines.length} lines`));
+  box.append(meta);
+  const plain = [];
+  for (const line of lines) {
+    let obj = null;
+    try { obj = JSON.parse(line); } catch (err) { obj = null; }
+    const parts = obj && typeof obj === "object" ? streamParts(obj) : [];
+    if (!parts.length) { if (!obj || typeof obj !== "object") plain.push(line); continue; }
+    for (const [kind, text] of parts) {
+      const row = el("div", kind === "thinking" ? "reason-box" : "prose");
+      row.append(el("b", "", kind + " "), document.createTextNode(String(text)));
+      box.append(row);
+    }
+  }
+  if (plain.length) box.append(el("pre", "raw open", plain.join("\n")));
+  pane.append(box);
+}
+
 function renderCalls(t) {
   const pane = document.getElementById("calls-pane"), tab = document.getElementById("calls-tab");
   pane.replaceChildren();
   const sc = t.sidecars || {};
   const calls = sc["calls.jsonl"] || [];
   const turns = sc["turns.jsonl"] || [];
-  const hasAny = calls.length || turns.length || sc["trajectory.json"];
+  const stdout = sc["stdout.log"] || [];
+  const hasAny = calls.length || turns.length || sc["trajectory.json"] || stdout.length;
   tab.style.display = hasAny ? "" : "none";
   if (!hasAny) return;
-  tab.textContent = `Model Calls (${calls.length || turns.length})`;
+  tab.textContent = `Model Calls (${calls.length || turns.length || stdout.length})`;
   for (let i = 0; i < calls.length; i++) {
     const c = calls[i];
     const box = el("div", "call-card");
@@ -356,6 +405,7 @@ function renderCalls(t) {
     box.append(btn, pre);
     pane.append(box);
   }
+  if (stdout.length) renderStdout(pane, stdout);
   if (!calls.length && (turns.length || sc["trajectory.json"])) {
     const pre = el("pre", "raw open", JSON.stringify(turns.length ? turns : sc["trajectory.json"], null, 2));
     pane.append(pre);
