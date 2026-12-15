@@ -103,7 +103,7 @@ table.kv td:last-child{text-align:right;font-weight:650;white-space:nowrap}
 .turn{background:var(--s2);border:1px solid var(--line);border-radius:8px;padding:7px 10px;margin-top:6px}
 .turn-h{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
 .reason-box{background:var(--s1);border-left:3px solid var(--priv);padding:6px 10px;border-radius:0 6px 6px 0;white-space:pre-wrap;margin:6px 0;cursor:pointer;color:var(--t2)}
-.reason-box.clamp{max-height:calc(4.35em + 12px);overflow:hidden}
+.reason-box.clamp{white-space:normal;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;line-clamp:3;overflow:hidden}
 details.tool{margin-top:5px;background:var(--s1);border:1px solid var(--line);border-radius:7px;padding:4px 9px}
 details.tool summary{cursor:pointer;display:flex;gap:8px;align-items:baseline;flex-wrap:wrap;list-style:none}
 details.tool summary::before{content:"▸";color:var(--t3)}details.tool[open] summary::before{content:"▾"}
@@ -907,7 +907,7 @@ function turnCard(label, turn) {
   for (const x of turn.tools) h.append(el("span", "chip tag", x.name));
   card.append(h);
   for (const th of turn.thinking) {
-    const b = el("div", "reason-box clamp", th);
+    const b = el("div", "reason-box clamp", th.trim().replace(/\n{3,}/g, "\n\n"));
     b.title = "thinking (click to expand)";
     b.onclick = () => b.classList.toggle("clamp");
     card.append(b);
@@ -921,7 +921,8 @@ function pollRow(polls) {
   for (const [, t] of polls) for (const x of t.tools) names.add(x.name);
   const box = el("div", "");
   for (const [n, t] of polls) for (const x of t.tools) { const r = toolRow(x); r.querySelector("summary").prepend(el("span", "seq", "T" + n)); box.append(r); }
-  return details(`⋯ polled ×${polls.length} (${[...names].join(", ")}) · T${polls[0][0]}–T${polls[polls.length - 1][0]}`, box);
+  const lo = polls[0][0], hi = polls[polls.length - 1][0];
+  return details(`⋯ polled ×${polls.length} (${[...names].join(", ")}) · T${lo}${hi === lo ? "" : "–T" + hi}`, box);
 }
 function renderCallsList(pane, calls) {  // native LLM seats: one calls.jsonl row per model turn
   const tot = {prompt_tokens: 0, completion_tokens: 0, cached_tokens: 0};

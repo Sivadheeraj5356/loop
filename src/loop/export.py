@@ -580,7 +580,8 @@ def _usage_bits(d: dict[str, Any]) -> list[str]:
         bits.append(f"${cost:.4f}")
     if isinstance(ms := d.get("duration_ms"), int | float):
         bits.append(f"{ms / 1000:.1f}s")
-    return bits + [f"stop: {clean(d[key])}" for key in ("stop", "stop_reason") if key in d]
+    stops = " / ".join(clean(d[k]) for k in ("stop", "stop_reason") if k in d)
+    return bits + [f"stop: {stops}"] if stops else bits
 
 
 def format_agent_lines(stdout: dict[str, list[str]], *, color: bool = False) -> list[str]:
