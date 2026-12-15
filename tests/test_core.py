@@ -1312,7 +1312,6 @@ async def test_contract_crash_mid_trial_is_an_env_fault(fail_in: str, runner: An
     assert secret not in _dump(events)
 
 
-@pytest.mark.xfail(strict=True, reason="v022: env fault reason lacks the crash site")
 async def test_env_fault_kernel_reason_names_the_crash_site_but_public_stays_generic() -> None:
     import re
 
@@ -1331,7 +1330,6 @@ async def test_env_fault_kernel_reason_names_the_crash_site_but_public_stays_gen
     assert "test_core.py" not in _dump(events) and "sk-SITE" not in _dump(events)
 
 
-@pytest.mark.xfail(strict=True, reason="v022: action.rejected drops ack.reason")
 async def test_action_rejected_carries_the_contract_reason_to_that_seat_only() -> None:
     from loop.core import ActionAck, redact
 

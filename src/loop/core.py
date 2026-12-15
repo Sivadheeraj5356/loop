@@ -517,8 +517,8 @@ class MediatedPort:
                 self._accepted[seat_id] += 1
                 self._open.discard(seat_id)
             else:
-                self.emit("action.rejected", {"action_id": action_id, "code": ack.code},
-                          vis=(seat_id,), seat=seat_id)
+                self.emit("action.rejected", {"action_id": action_id, "code": ack.code, **(
+                    {"reason": ack.reason} if ack.reason else {})}, vis=(seat_id,), seat=seat_id)
             for other in self._views:  # the move may have opened or closed others' decisions
                 self.token(other)
             self._wake()
@@ -552,7 +552,11 @@ def seat_port(port: MediatedPort, seat_id: str) -> ActionPort:
 
 
 def _error(fault: Fault, what: str, exc: BaseException) -> Outcome:
-    return Outcome("error", fault, reason=f"{what}: {type(exc).__name__}: {exc}")
+    where, tb = "", exc.__traceback__
+    while fault == "env" and tb is not None:  # kernel lens: innermost (file:line); public: no
+        name = re.split(r"[/\\]", tb.tb_frame.f_code.co_filename)[-1]
+        where, tb = f" ({name}:{tb.tb_lineno})", tb.tb_next
+    return Outcome("error", fault, reason=f"{what}: {type(exc).__name__}: {exc}{where}")
 
 
 async def run_trial(env: Environment, trial: Trial, runners: dict[str, SeatRunner],
