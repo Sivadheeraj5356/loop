@@ -1,5 +1,5 @@
-"""Authoring kit: `TickKit` (tick-scheduled contracts over Pydantic models) + four plain helpers
-a contract calls as it likes; docstrings (summary, "Visibility: ...", example) feed kit_catalog."""
+"""Authoring kit: `TurnContract` (rounds) and `LiveContract` (a continuous floor) over Pydantic
+models + four plain helpers; docstrings (summary, "Visibility: ...", example) feed kit_catalog."""
 
 from __future__ import annotations
 
@@ -125,7 +125,7 @@ class AtomicLedger:
 
 
 class PublicBoard:
-    """Broadcast channel (`"free"` requires `free_text = True` on `TickKit`; `"template"` uses
+    """Broadcast channel (`"free"` requires `free_text = True` on the contract; `"template"` uses
     fixed choices). Visibility: every post is a vis="public" `board.post` event.
 
         from loop.kit import PublicBoard
@@ -168,7 +168,7 @@ class PublicBoard:
 
 
 class PrivateDMs:
-    """Pair-scoped free text (requires `free_text = True` on `TickKit`); optional `topology` limits
+    """Pair-scoped free text (needs `free_text = True` on the contract); optional `topology` limits
     allowed neighbors. Visibility: each `dm` event is vis=(sender, recipient).
 
         from loop.kit import PrivateDMs
@@ -343,56 +343,32 @@ class Action(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-class TickState(BaseModel):
-    """A contract's JSON state; `tick` counts the `step` calls completed so far."""
+class ContractState(BaseModel):
+    """A contract's JSON state; `tick` counts completed `step` calls (LiveContract: actions)."""
     model_config = ConfigDict(extra="forbid")
     tick: int = Field(default=0, ge=0)
 
 
-class TickKit:
-    """Tick-scheduled multi-agent contract base: JSON snapshots, pause at `ctx.boundary("tick", n)`.
-    `SeatSpec.role` is PUBLIC: deal secret roles/clues via vis=(seat,), kernel-only audits via
-    vis="kernel". Override `phase_actions(state, seat)` to offer a seat only this phase's tools.
-    `--from` resume: setup(ctx) runs, saved State & helpers restore, then opening() re-runs into
-    a fresh log (re-emit state, never deal). Visibility: `tick` events are public.
-
-        from loop.core import Outcome, SeatSpec
-        from loop.kit import Action, AtomicLedger, TickKit, TickState
-        class Move(Action): offer: int  # tool "move"; a docstring describes it to agents
-        class MatchState(TickState): clue: dict[str, int] = {}  # saved on pause (+ helpers)
-        class Match(TickKit):
-            actions, State = (Move,), MatchState
-            def seats(self, params): return (SeatSpec("a", "bidder"), SeatSpec("b", "bidder"))
-            def setup(self, ctx):  # deal here: on --from, saved State and helpers replace it
-                self.ledger = AtomicLedger({"a": ctx.trial.params.get("cash", 9), "b": 9})
-                return self.State(clue=dict(zip("ab", ctx.rng("deal", 0).sample(range(9), 2))))
-            def opening(self, state, emit):  # re-runs on --from: re-emit, never deal
-                for s, clue in state.clue.items():
-                    emit("brief", {"clue": clue, "cash": str(self.ledger.balances[s])}, vis=(s,))
-            def step(self, state, actions, rng, emit): return Outcome("completed", None, {})
-    """
-    schedule: str = Simultaneous
+class _ContractKit:
+    """What both contract styles share: Pydantic tools, author hooks and JSON snapshots."""
     actions: tuple[type[BaseModel], ...] = ()
-    State: type[TickState] = TickState
+    State: type[ContractState] = ContractState
     free_text = False  # must be True when a free-text helper (free board, DMs) is on `self`
-    _restored: tuple[TickState, dict[str, Any]] | None = None
-    _due: Sequence[str] = ()
+    _restored: tuple[ContractState, dict[str, Any]] | None = None
+    _options: tuple[str, ...] = ("actions", "State", "free_text")  # what `loop kit` lists
+    _hooks: tuple[str, ...] = ("setup", "opening", "active", "phase_actions", "legal")
 
-    def setup(self, ctx: EnvContext) -> TickState:
+    def setup(self, ctx: EnvContext) -> ContractState:
         return self.State()
 
-    def opening(self, state: TickState, emit: Callable[..., Event]) -> None:
+    def opening(self, state: ContractState, emit: Callable[..., Event]) -> None:
         pass
 
-    def active(self, state: TickState) -> Sequence[str]:
+    def active(self, state: ContractState) -> Sequence[str]:
         return self.seat_ids
 
-    def legal(self, state: TickState, seat_id: str, action: BaseModel) -> str | None:
+    def legal(self, state: ContractState, seat_id: str, action: BaseModel) -> str | None:
         return None
-
-    def step(self, state: TickState, actions: dict[str, BaseModel], rng: random.Random,
-             emit: Callable[..., Event]) -> Outcome | None:
-        raise NotImplementedError(f"{type(self).__name__} must define step()")
 
     @functools.cached_property
     def _tools(self) -> dict[str, tuple[ActionSpec, type[BaseModel]]]:
@@ -406,15 +382,12 @@ class TickKit:
             tools[name] = (ActionSpec(name, schema.get("description", name), schema), model)
         return tools
 
-    def phase_actions(self, state: TickState, seat_id: str) -> Sequence[type[BaseModel]]:
+    def phase_actions(self, state: ContractState, seat_id: str) -> Sequence[type[BaseModel]]:
         return self.actions  # override: the tools legal for `seat_id` in this state
 
     def action_specs(self, seat_id: str) -> tuple[ActionSpec, ...]:
         live = self.phase_actions(self.state, seat_id) if hasattr(self, "state") else self.actions
         return tuple(spec for spec, model in self._tools.values() if model in live)
-
-    def awaiting(self, seat_id: str) -> bool:
-        return seat_id in self._due and seat_id not in self._acted
 
     def save_state(self) -> dict[str, Any]:
         return {"state": self.state.model_dump(mode="json"),
@@ -424,9 +397,8 @@ class TickKit:
     def restore_state(self, state: dict[str, Any]) -> None:
         self._restored = (self.State.model_validate(state["state"]), state.get("helpers", {}))
 
-    async def start(self, ctx: EnvContext) -> None:
-        if self.schedule not in (Simultaneous, Sequential):
-            raise ValueError(f"schedule must be Simultaneous or Sequential, got {self.schedule!r}")
+    def _begin(self, ctx: EnvContext) -> None:
+        """Deal in `setup`, swap in a `--from` snapshot if any, then emit the `opening`."""
         self.seat_ids = tuple(s.seat_id for s in self.seats(ctx.trial.params))
         self.state = self.setup(ctx)
         if self._restored is not None:
@@ -441,20 +413,72 @@ class TickKit:
                                " `free_text = True` on the contract class")
         self.opening(self.state, ctx.emit)
 
-    async def act(self, seat_id: str, action_id: str, name: str,
-                  payload: dict[str, Any]) -> ActionAck:
+    def _parse(self, seat_id: str, name: str, payload: dict[str, Any]) -> BaseModel | ActionAck:
+        """The validated action, or the rejection: unknown tool, bad payload or `legal()`."""
         if name not in (spec.name for spec in self.action_specs(seat_id)):
             return ActionAck("rejected", "unknown_action", name)
         try:
             action = self._tools[name][1].model_validate(payload)
         except ValidationError as exc:
             return ActionAck("rejected", "schema_invalid", str(exc))
-        if reason := self.legal(self.state, seat_id, action):
-            return ActionAck("rejected", "illegal_action", reason)
+        reason = self.legal(self.state, seat_id, action)
+        return ActionAck("rejected", "illegal_action", reason) if reason else action
+
+    async def act(self, seat_id: str, action_id: str, name: str,
+                  payload: dict[str, Any]) -> ActionAck:
+        if isinstance(action := self._parse(seat_id, name, payload), ActionAck):
+            return action
+        self._accept(seat_id, action)  # TurnContract: record for `step`; Live: apply now
+        return ActionAck("accepted")
+
+    async def close(self, ctx: EnvContext) -> None:
+        """Nothing to release."""
+
+
+class TurnContract(_ContractKit):
+    """Round-based contract base: `Simultaneous` (every active seat moves, then `step` runs) or
+    `Sequential` (one seat per tick); JSON snapshots, pause at `ctx.boundary("tick", n)`.
+    `SeatSpec.role` is PUBLIC: deal secret roles/clues via vis=(seat,), kernel-only audits via
+    vis="kernel". Override `phase_actions(state, seat)` to offer a seat only this phase's tools.
+    `--from` resume: setup(ctx) runs, saved State & helpers restore, then opening() re-runs into
+    a fresh log (re-emit state, never deal). Visibility: `tick` events are public.
+
+        from loop.core import Outcome, SeatSpec
+        from loop.kit import Action, AtomicLedger, ContractState, TurnContract
+        class Move(Action): offer: int  # tool "move"; a docstring describes it to agents
+        class MatchState(ContractState): clue: dict[str, int] = {}  # saved on pause (+ helpers)
+        class Match(TurnContract):
+            actions, State = (Move,), MatchState
+            def seats(self, params): return (SeatSpec("a", "bidder"), SeatSpec("b", "bidder"))
+            def setup(self, ctx):  # deal here: on --from, saved State and helpers replace it
+                self.ledger = AtomicLedger({"a": ctx.trial.params.get("cash", 9), "b": 9})
+                return self.State(clue=dict(zip("ab", ctx.rng("deal", 0).sample(range(9), 2))))
+            def opening(self, state, emit):  # re-runs on --from: re-emit, never deal
+                for s, clue in state.clue.items():
+                    emit("brief", {"clue": clue, "cash": str(self.ledger.balances[s])}, vis=(s,))
+            def step(self, state, actions, rng, emit): return Outcome("completed", None, {})
+    """
+    schedule: str = Simultaneous
+    _due: Sequence[str] = ()
+    _options = ("schedule", *_ContractKit._options)
+    _hooks = (*_ContractKit._hooks, "step")
+
+    def step(self, state: ContractState, actions: dict[str, BaseModel], rng: random.Random,
+             emit: Callable[..., Event]) -> Outcome | None:
+        raise NotImplementedError(f"{type(self).__name__} must define step()")
+
+    def awaiting(self, seat_id: str) -> bool:
+        return seat_id in self._due and seat_id not in self._acted
+
+    async def start(self, ctx: EnvContext) -> None:
+        if self.schedule not in (Simultaneous, Sequential):
+            raise ValueError(f"schedule must be Simultaneous or Sequential, got {self.schedule!r}")
+        self._begin(ctx)
+
+    def _accept(self, seat_id: str, action: BaseModel) -> None:
         self._acted[seat_id] = action
         if set(self._due) <= set(self._acted):
             self._ready.set()
-        return ActionAck("accepted")
 
     async def wait(self, ctx: EnvContext) -> Outcome:
         while True:
@@ -476,14 +500,74 @@ class TickKit:
                 return outcome
             self.state.tick = tick + 1
 
-    async def close(self, ctx: EnvContext) -> None:
-        """Nothing to release."""
+
+class LiveContract(_ContractKit):
+    """Continuous real-time contract base: every `active` seat may act at any moment and each
+    accepted action applies at once in `on_action` (no rounds: nobody waits for anybody).
+    `state.tick` counts accepted actions, so `--stop-at action=N` pauses and `--from` resumes
+    as for TurnContract. Ends when `on_action` returns an Outcome, at `max_actions`, or after
+    `duration_s` wall-clock seconds via `on_timeout`. Visibility: emits nothing itself.
+
+        from loop.core import Outcome, SeatSpec
+        from loop.kit import Action, LiveContract
+        class Shout(Action): price: int  # tool "shout"
+        class Floor(LiveContract):
+            actions, duration_s, max_actions = (Shout,), 30.0, 40  # whichever comes first
+            def seats(self, params): return (SeatSpec("a", "trader"), SeatSpec("b", "trader"))
+            def on_action(self, state, seat_id, action, rng, emit):  # applied at once
+                emit("quote", {"seat": seat_id, "price": action.price})  # public, instantly
+                if action.price >= 90: return Outcome("completed", None, {"price": action.price})
+    """
+    duration_s: float | None = None  # wall-clock length of the floor (None: no clock)
+    max_actions: int | None = None  # end after this many accepted actions (fast $0 runs)
+    _options = (*_ContractKit._options, "duration_s", "max_actions")
+    _hooks = (*_ContractKit._hooks, "on_action", "on_timeout")
+    _done: asyncio.Future[Outcome] | None = None
+
+    def on_action(self, state: ContractState, seat_id: str, action: BaseModel,
+                  rng: random.Random, emit: Callable[..., Event]) -> Outcome | None:
+        raise NotImplementedError(f"{type(self).__name__} must define on_action()")
+
+    def on_timeout(self, state: ContractState, rng: random.Random,
+                   emit: Callable[..., Event]) -> Outcome:
+        return Outcome("completed", None, {"actions": state.tick})
+
+    def awaiting(self, seat_id: str) -> bool:  # every active seat, until the floor closes
+        return bool(self._done and not self._done.done()) and seat_id in self.active(self.state)
+
+    async def start(self, ctx: EnvContext) -> None:
+        self._ctx, self._done = ctx, asyncio.get_running_loop().create_future()
+        self._begin(ctx)
+
+    def _settle(self, outcome: Outcome | None) -> None:
+        """Close the floor on an outcome, the `action` boundary or `max_actions`."""
+        ctx, n = self._ctx, self.state.tick
+        if outcome is None and ctx.boundary("action", n):
+            outcome = Outcome("paused", None, {"action": n}, f"paused after action {n}")
+        elif outcome is None and self.max_actions is not None and n >= self.max_actions:
+            outcome = self.on_timeout(self.state, ctx.rng("timeout", n), ctx.emit)
+        if outcome is not None and not self._done.done():
+            self._done.set_result(outcome)
+
+    def _accept(self, seat_id: str, action: BaseModel) -> None:
+        n, emit = self.state.tick, self._ctx.emit
+        outcome = self.on_action(self.state, seat_id, action, self._ctx.rng("action", n), emit)
+        self.state.tick = n + 1
+        self._settle(outcome)
+
+    async def wait(self, ctx: EnvContext) -> Outcome:
+        self._settle(None)  # `--stop-at action=0`, or resumed at `max_actions`
+        try:
+            async with asyncio.timeout(self.duration_s):  # on expiry `_done` is cancelled
+                return await self._done
+        except TimeoutError:
+            return self.on_timeout(self.state, ctx.rng("timeout", self.state.tick), ctx.emit)
 
 
 def kit_catalog() -> list[dict[str, Any]]:
     """What `loop kit [--json]` prints, read off each class: options, methods, docstring."""
     catalog = []
-    for cls in (TickKit, PublicBoard, PrivateDMs, AtomicLedger, Marketplace):
+    for cls in (TurnContract, LiveContract, PublicBoard, PrivateDMs, AtomicLedger, Marketplace):
         text, snippet = (inspect.getdoc(cls) or "").split("\n\n", 1)
         summary, _, visibility = " ".join(text.split()).partition(" Visibility: ")
         options = {p.name: "required" if p.default is p.empty else repr(p.default)
@@ -491,13 +575,14 @@ def kit_catalog() -> list[dict[str, Any]]:
         actions = {name: str(inspect.signature(member))
                    for name, member in inspect.getmembers(cls, inspect.isroutine)
                    if not name.startswith("_")}
-        if cls is TickKit:  # configured by class attributes and author hooks
-            options = {k: getattr(v := getattr(cls, k), "__name__", repr(v))
-                       for k in ("schedule", "actions", "State", "free_text")}
+        if issubclass(cls, _ContractKit):  # configured by class attributes and author hooks
+            options = {k: getattr(v := getattr(cls, k), "__name__", repr(v)) for k in cls._options}
             actions = {"seats": "(self, params: dict[str, Any]) -> tuple[SeatSpec, ...]",
-                       **{k: actions[k] for k in ("setup", "opening", "active", "phase_actions",
-                                                  "legal", "step")}}
+                       **{k: actions[k] for k in cls._hooks}}
         catalog.append({
             "name": cls.__name__, "summary": summary, "options": options, "actions": actions,
             "visibility": visibility, "snippet": f"{inspect.cleandoc(snippet)}\n"})
     return catalog
+
+
+TickKit, TickState = TurnContract, ContractState  # the v0.2.7 names, kept as aliases

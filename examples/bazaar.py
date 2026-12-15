@@ -1,4 +1,4 @@
-"""Two-seat tea bazaar on the authoring kit: `TickKit` + `AtomicLedger` + `Marketplace` + a
+"""Two-seat tea bazaar on the authoring kit: `TurnContract` + `AtomicLedger` + `Marketplace` + a
 template `PublicBoard` (no free text anywhere, so unsandboxed `exec:` seats are safe too).
 
 Every tick the seller quotes a price and the buyer bids a quantity with a price limit. Both
@@ -15,7 +15,7 @@ from __future__ import annotations
 from pydantic import Field
 
 from loop.core import Outcome, SeatSpec
-from loop.kit import Action, AtomicLedger, Marketplace, PublicBoard, TickKit, TickState
+from loop.kit import Action, AtomicLedger, ContractState, Marketplace, PublicBoard, TurnContract
 
 ROUNDS, PRICES, QUANTITIES = 3, list(range(1, 11)), [1, 2, 3]
 
@@ -31,11 +31,11 @@ class Bid(Action):
     limit: int = Field(ge=PRICES[0], le=PRICES[-1])
 
 
-class BazaarState(TickState):
+class BazaarState(ContractState):
     trades: int = 0
 
 
-class Bazaar(TickKit):
+class Bazaar(TurnContract):
     name, actions, State = "bazaar", (Ask, Bid), BazaarState  # schedule: Simultaneous (default)
 
     def seats(self, params):

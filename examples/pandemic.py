@@ -1,6 +1,5 @@
 """Pandemic — Many-vs-World cooperative outbreak-control contract (4 specialists vs 3 diseases).
 
-Terminology: `loop` runs **contracts** as sealed **trials** across **seats** (lens-enforced).
 Inspired by Matt Leacock's Pandemic. `[params]`: `max_rounds = 12`, `outbreak_limit = 6`,
 `cube_supply = 12`, `actions_per_round = 2`, `difficulty = "normal" | "hard"` (hard: 4 epidemics).
 - 4 public specialists start at the `atlanta` lab: `seat_0` medic (treat clears ALL cubes,
@@ -21,7 +20,7 @@ from typing import Any, Literal
 from pydantic import Field
 
 from loop.core import Outcome, SeatSpec
-from loop.kit import Action, PublicBoard, TickKit, TickState
+from loop.kit import Action, ContractState, PublicBoard, TurnContract
 
 CITIES = {"miami": "yellow", "mexico_city": "yellow", "lima": "yellow", "sao_paulo": "yellow",
           "new_york": "blue", "atlanta": "blue", "london": "blue", "paris": "blue",
@@ -56,7 +55,7 @@ class Turn(Action):
     message: str = Field(default="", max_length=200, description="Optional public board post.")
 
 
-class PandemicState(TickState):
+class PandemicState(ContractState):
     """JSON-serializable world state saved on `--stop-at` pause."""
 
     cfg: dict[str, int] = dict(DEFAULTS)  # max_rounds, outbreak_limit, cube_supply, ...
@@ -94,7 +93,7 @@ def infect(state: PandemicState, city: str, strain: str, n: int, emit: Any) -> N
             queue.extend((nb, 1) for nb in NEIGHBORS[here])
 
 
-class Pandemic(TickKit):
+class Pandemic(TurnContract):
     name = "pandemic"
     actions = (Turn,)
     State = PandemicState

@@ -210,9 +210,9 @@ def test_loop_inspect_digests_a_seats_stdout_log_only_through_its_lens(tmp_path:
 
 
 def test_viewer_template_is_offline_and_never_parses_html() -> None:
-    from loop.export import _viewer_template
+    from loop.store import bundled_text
 
-    page = _viewer_template()
+    page = bundled_text("viewer.html", "src/loop/viewer.html")
     for banned in ("http", "src=", "<link", "innerHTML", "outerHTML", "insertAdjacentHTML",
                    "document.write", "eval", "new Function", "<iframe"):
         assert banned not in page, banned
@@ -253,9 +253,9 @@ def test_viewer_models_resolve_actors_shapes_and_snapshots_in_node() -> None:
     node = shutil.which("node")
     if node is None:
         pytest.skip("node not installed")
-    from loop.export import _viewer_template
+    from loop.store import bundled_text
 
-    page = _viewer_template()
+    page = bundled_text("viewer.html", "src/loop/viewer.html")
     start, end = page.index("const PALETTE"), page.index("// ---------------------------------"
                                                          "--------------------------------- small")
     pure = re.sub(r"const (trialSel|tl) = .*\n", "", page[start:end])  # DOM lookups only

@@ -5,9 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
-import hashlib
-import importlib.resources
-import importlib.util
+import importlib
 import json
 import os
 import re
@@ -22,26 +20,30 @@ from typing import Annotated, Any
 
 import typer
 
-from loop import __version__, store
+from loop import __version__, load_contract, store
 from loop.core import OBSERVE_SEC, Event, Outcome, SeatRunner, Trial, random_seat, run_trial
 
 RUNS, Opt = Path("runs"), typer.Option
 LIMITS = {"trial_timeout_sec": float, "connect_timeout_sec": float, "max_turns": int}
-ENV_METHODS = ("seats", "start", "action_specs", "awaiting", "act", "wait", "close")
 Target = Annotated[str, typer.Argument(help="Job id, job or trial directory, or 'latest'.")]
 Lens = Annotated[str, Opt(help="public | seat:<id>")]
 AsJson = Annotated[bool, Opt("--json", help="Print one JSON object.")]
 OutFile = Annotated[Path | None, Opt("--output", "-o", help="Write here instead of stdout.")]
-Template = Annotated[str, Opt("-t", "--template", help="figgie | mafia | pandemic")]
-TEMPLATES = {"figgie": (4, "# seats = 4  # 4 or 5\n# rounds = 1\n# ticks = 20"),
-             "mafia": (6, "# seats = 6  # 6..9 (2 Mafia, Doc, Det)\n# max_days = 6"),
-             "pandemic": (4, '# max_rounds = 12\n# difficulty = "normal"  # normal | hard')}
-SCAFFOLD_TOML = ('# loop terminology: multi-agent games are "contracts" (never "sims").\n'
-                 '[contract]\nid = "{name}"\nversion = "0.1.0"\nseats = {seats}\n'
-                 '# [params]\n{params}\n')
+Template = Annotated[str | None, Opt("-t", "--template", help="figgie | mafia | pandemic | pit")]
+TEMPLATES = {"figgie": (4, "# [params]\n# seats = 4  # 4 or 5\n# rounds = 1\n# ticks = 20"),
+             "mafia": (6, "# [params]\n# seats = 6  # 6..9 (2 Mafia, Doc, Det)\n# max_days = 6"),
+             "pandemic": (4, '# [params]\n# max_rounds = 12\n# difficulty = "normal"  # or "hard"'),
+             "pit": (4, "[params]  # loop run pit --set max_actions=200\nseats = 4  # 3..5\n"
+                        "duration_s = 30.0  # wall-clock floor\nmax_actions = 60")}
+SCAFFOLD_TOML = '[contract]\nid = "{name}"\nversion = "0.1.0"\nseats = {seats}\n{params}\n'
 
 MCP_SEATS = ("exec:", "harbor:", "claude-code")  # seats that play over the MCP bridge
 
+STYLES = """Three contract styles; all pause (--stop-at), resume (--from), replay and export alike:
+  TurnContract  rounds: Simultaneous (every seat moves, then step) or Sequential (one per tick)
+  LiveContract  a continuous floor: any active seat acts any time; on_action applies it at once
+  Environment   the raw loop.core protocol, or loop.adapter to wrap an existing Python repo
+"""
 PY_SEAT = """py=<mod>:<fn>: a Python seat, `-s py=myseats:play` (cwd is on sys.path). `play` is an
 async callable; loop.core.random_seat is the reference. Whenever obs.action_token is set the seat
 owes a move; ack.status is accepted|rejected (ack.code, ack.reason); stop at obs.status "ended".
@@ -50,8 +52,9 @@ owes a move; ack.status is accepted|rejected (ack.code, ack.reason); stop at obs
     from loop.core import OBSERVE_SEC, random_payload
 """
 
-app = typer.Typer(add_completion=False, no_args_is_help=True,
-                  help="Run multi-agent contracts (executable games/mechanisms, not simulations).")
+app = typer.Typer(add_completion=False, no_args_is_help=True, help=(
+    "Run multi-agent contracts — executable games and mechanisms with deterministic rules,"
+    " sealed trials, and lens-enforced privacy."))
 
 
 @dataclasses.dataclass(frozen=True)
@@ -92,22 +95,10 @@ def _contracts(path: Path) -> list[Path]:
 
 
 def _load_env_class(path: Path) -> type:
-    """Import a contract (a `.py` file or a directory's `contract.py`): its one Environment."""
-    file = (path / "contract.py" if path.is_dir() else path).resolve()
-    tag = hashlib.sha256(str(file).encode()).hexdigest()[:8]  # two dirs' contract.py stay apart
-    spec = importlib.util.spec_from_file_location(f"loop_contract_{file.stem}_{tag}", file)
-    if not file.is_file() or spec is None or spec.loader is None:
-        raise _fail(f"cannot load contract {path}: expected a .py file or a dir with contract.py")
-    sys.path.insert(0, str(file.parent))  # sibling modules import (run() undoes it per contract)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module  # @dataclass and Pydantic resolve annotations through it
-    spec.loader.exec_module(module)
-    found = [obj for obj in vars(module).values()
-             if isinstance(obj, type) and obj.__module__ == module.__name__
-             and all(callable(getattr(obj, m, None)) for m in ENV_METHODS)]
-    if len(found) != 1:
-        raise _fail(f"{path} must define exactly one Environment class, found {len(found)}")
-    return found[0]
+    try:
+        return load_contract(path)
+    except ValueError as exc:
+        raise _fail(str(exc)) from exc
 
 
 def _bind_seats(seat_ids: list[str], flags: list[str]) -> tuple[tuple[str, str], ...]:
@@ -417,9 +408,9 @@ def _purge_siblings(contract: Path, old_path: list[str], before: set[str]) -> No
 def run(
     path: Annotated[Path | None, typer.Argument(help="Contract file/dir or suite.toml.")] = None,
     seat: Annotated[list[str] | None, Opt("--seat", "-s", help=(
-        r"[N@]AGENT: policy:random | human | py=<mod>:<fn> (see `loop kit`) | exec:<cmd> | "
-        r"claude-code[:<model>] | harbor:<agent>\[@<env>][=<model>] | anthropic/<m>[?thinking="
-        r"adaptive&effort=low] | openai/<m> | litellm/<m>."))] = None,
+        "[N@]AGENT, repeatable: policy:random | human | py=<mod>:<fn> | exec:<cmd> | "
+        "claude-code:<model> | harbor:<agent> | anthropic/<m> | openai/<m> | litellm/<m>. "
+        "All forms: loop kit --llms"))] = None,
     n: Annotated[int, Opt("-n", min=1, help="Number of trials.")] = 1,
     n_concurrent: Annotated[int, Opt(min=1, help="Trials run at once.")] = 1,
     cloud: Annotated[str | None, Opt(help="A remote worker per trial: daytona|aws|modal.")] = None,
@@ -428,10 +419,11 @@ def run(
     stop_at: Annotated[str | None, Opt(help="Pause at label=value and write state.json.")] = None,
     from_state: Annotated[Path | None, Opt("--from", help="Resume a trial dir/state.json.")] = None,
     set_: Annotated[list[str] | None, Opt("--set", help=(
-        f"k=v, repeatable: a limit ({', '.join(LIMITS)}) or a contract.toml [params] override "
+        f"k=v, repeatable: a limit ({', '.join(LIMITS)}) or a contract.toml param "
         "(not with --from)."))] = None,
     limit: Annotated[list[str] | None, Opt(hidden=True)] = None,  # old spelling of --set
-    unsafe_host_seats: Annotated[bool, Opt("--unsafe-host-seats", help="Unsandboxed exec")] = False,
+    unsafe_host_seats: Annotated[bool, Opt(
+        "--unsafe-host-seats", help="Allow unsandboxed local exec: seats.")] = False,
     quiet: Annotated[bool, Opt("--quiet", help="No live event stream or summary.")] = False,
     plan_only: Annotated[bool, Opt("--plan-only", help="Print the plan; run nothing.")] = False,
     single_trial: Annotated[Path | None, Opt(hidden=True)] = None,
@@ -508,34 +500,30 @@ def export(fmt: Annotated[str, typer.Argument(help="Export format: atif.")], tar
 
 
 @app.command()
-def kit(as_json: AsJson = False) -> None:
-    """Describe the authoring kit: TickKit and its four plain helpers, with copyable snippets."""
+def kit(as_json: AsJson = False, llms: Annotated[bool, Opt(
+        "--llms", help="Print llms.txt, the full LLM/agent reference.")] = False) -> None:
+    """Describe the authoring kit: 3 contract styles, 4 helpers, copyable snippets."""
+    if llms:
+        return typer.echo(store.bundled_text("llms.txt", "llms.txt"), nl=False)
     from loop.kit import kit_catalog  # lazy: pulls in pydantic
     if as_json:
         return typer.echo(json.dumps(kit_catalog()))
-    if sys.stdout.isatty():  # piped output below stays plain, copyable and verbatim
-        from loop.export import print_kit
-        return print_kit(kit_catalog(), PY_SEAT, getsource(random_seat))
+    typer.echo(STYLES)  # one plain layout for people and agents: copyable and verbatim
     for e in kit_catalog():
         rows = [f"{e['name']}: {e['summary']}\n  visibility: {e['visibility']}",
                 *(f"  {t[:-1]} {k}: {v}" for t in ("options", "actions") for k, v in e[t].items())]
         typer.echo("\n".join(rows) + "\n" + textwrap.indent(e["snippet"], "    "))
     typer.echo(PY_SEAT + textwrap.indent(getsource(random_seat), "    "))
-
-
-def _load_template(kind: str) -> str:
-    src = importlib.resources.files("loop").joinpath(f"{kind}.template")
-    try:
-        return (src if src.is_file() else Path(__file__).resolve().parents[2]
-                / f"examples/{kind}.py").read_text(encoding="utf-8")
-    except OSError as exc:
-        raise _fail(f"bundled {kind!r} template missing: {exc}") from exc
+    typer.echo("Full LLM/agent reference: loop kit --llms")
 
 
 @app.command()
 def init(directory: Annotated[Path | None, typer.Argument(help="Target dir.")] = None,
-         template: Template = "figgie") -> None:
-    """Scaffold a starter contract: figgie (1vMany), mafia (ManyvMany), pandemic (ManyvWorld)."""
+         template: Template = None) -> None:
+    """Scaffold a starter: figgie (1vMany), mafia (ManyvMany), pandemic (ManyvWorld), pit (live).
+    With no -t, a DIR named like a template (`loop init mafia`) picks it; else figgie."""
+    named = directory is not None and directory.name in TEMPLATES
+    template = template or (directory.name if named else "figgie")
     if template not in TEMPLATES:
         raise _fail(f"unknown template {template!r}; expected {', '.join(TEMPLATES)}")
     target = directory or Path(template)
@@ -545,7 +533,8 @@ def init(directory: Annotated[Path | None, typer.Argument(help="Target dir.")] =
         raise _fail(f"{target / taken[0]} already exists; refusing to overwrite it")
     name = re.sub(r"\W+", "_", target.resolve().name).strip("_").lower() or template
     seats, params = TEMPLATES[template]
-    body = _load_template(template).replace(f'name = "{template}"', f'name = "{name}"', 1)
+    body = store.bundled_text(f"{template}.template", f"examples/{template}.py")
+    body = body.replace(f'name = "{template}"', f'name = "{name}"', 1)
     target.mkdir(parents=True, exist_ok=True)
     for fn, text in (("contract.toml", SCAFFOLD_TOML.format(name=name, seats=seats, params=params)),
                      ("contract.py", body)):

@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "loops-cli"
-version = "0.2.7"
-description = "Open-source runtime and CLI for executing multi-agent economic contracts and benchmarks."
+version = "0.2.8"
+description = "Open-source runtime and CLI for multi-agent contracts: executable games and mechanisms run as sealed trials."
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE", "THIRD_PARTY_NOTICES"]
@@ -58,6 +58,8 @@ packages = ["src/loop"]
 "examples/figgie.py" = "loop/figgie.template"
 "examples/mafia.py" = "loop/mafia.template"
 "examples/pandemic.py" = "loop/pandemic.template"
+"examples/pit.py" = "loop/pit.template"
+"llms.txt" = "loop/llms.txt"
 
 [tool.ruff]
 target-version = "py311"

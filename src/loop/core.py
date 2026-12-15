@@ -11,19 +11,23 @@ import contextlib
 import dataclasses
 import functools
 import hashlib
+import importlib.util
 import json
 import math
 import random
 import re
 import string
+import sys
 from collections.abc import Awaitable, Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, Literal, Protocol, get_args
 
 EVENTS_VERSION = "loop-events/1"
 OBSERVE_SEC = 30.0  # how long an idle driven seat long-polls `observe()`
 SEAT_GRACE_SEC = 3.0  # max wait for seats (MCP, claude -p) to see "ended" and exit cleanly
+ENV_METHODS = ("seats", "start", "action_specs", "awaiting", "act", "wait", "close")
 
 _SEAT_ID = r"[a-z0-9][a-z0-9_-]{0,47}"  # also a safe path component: no "/", no ".."
 _LENS = re.compile(rf"public|seat:({_SEAT_ID})")
@@ -203,6 +207,27 @@ class Environment(Protocol):
 SeatRunner = Callable[[str, ActionPort, random.Random], Awaitable[None]]
 
 
+def load_contract(path: str | Path) -> type:
+    """Import a contract (a `.py` file or a directory's `contract.py`) and return its one
+    Environment class; `ValueError` otherwise. Its directory joins `sys.path` for siblings."""
+    path = Path(path)
+    file = (path / "contract.py" if path.is_dir() else path).resolve()
+    tag = hashlib.sha256(str(file).encode()).hexdigest()[:8]  # two dirs' contract.py stay apart
+    spec = importlib.util.spec_from_file_location(f"loop_contract_{file.stem}_{tag}", file)
+    if not file.is_file() or spec is None or spec.loader is None:
+        raise ValueError(f"cannot load {path}: expected a .py file or a dir with contract.py")
+    sys.path.insert(0, str(file.parent))  # sibling modules import (`loop run` undoes it)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # @dataclass and Pydantic resolve annotations through it
+    spec.loader.exec_module(module)
+    found = [obj for obj in vars(module).values()
+             if isinstance(obj, type) and obj.__module__ == module.__name__
+             and all(callable(getattr(obj, m, None)) for m in ENV_METHODS)]
+    if len(found) != 1:
+        raise ValueError(f"{path} must define exactly one Environment class, found {len(found)}")
+    return found[0]
+
+
 _CAPABILITY_URL = re.compile(r"/mcp/[A-Za-z0-9_-]{32,}")
 
 
@@ -360,13 +385,9 @@ async def random_seat(seat_id: str, port: ActionPort, rng: random.Random) -> Non
 
 class MediatedPort:
     """One trial's kernel state: the event log, each seat's redacted stream, the act lock.
-
-    `emit` appends to the raw log and to the incremental stream of every authorized seat, so
-    `observe` is a slice, never a re-redaction. A seat's token is `<seat_id>:<n>` where n
-    counts the decisions opened for it: it goes stale when the decision is acted on or the
-    contract moves on, and a rejected attempt may be retried with the same token.
-    Seats are handed `seat_port()` views, never this object.
-    """
+    `emit` appends to every authorized seat's stream, so `observe` is a slice, never a
+    re-redaction. A token `<seat_id>:<n>` (n = decisions opened) goes stale once acted on or
+    when the contract moves on; a rejected attempt may retry it. Seats get `seat_port()` views."""
 
     def __init__(self, env: Environment, trial: Trial,
                  sink: Callable[[Event], None] | None = None, *,
@@ -392,13 +413,11 @@ class MediatedPort:
         self.paused_state: dict[str, Any] | None = None
 
     def _boundary(self, label: str, value: Any) -> bool:
-        if self._stop_at is None or label != self._stop_at[0]:
+        stop = self._stop_at  # 1 == True in Python, never as a boundary
+        if stop is None or (label, value) != tuple(stop) or (
+                isinstance(value, bool) != isinstance(stop[1], bool)):
             return False
-        target = self._stop_at[1]
-        if value != target or isinstance(value, bool) != isinstance(target, bool):
-            return False
-        save = getattr(self.env, "save_state", None)
-        if not callable(save):
+        if not callable(save := getattr(self.env, "save_state", None)):
             raise TypeError(f"{type(self.env).__name__} does not implement save_state()")
         state = save()
         if not isinstance(state, dict):

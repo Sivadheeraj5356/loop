@@ -1,7 +1,5 @@
 """Mafia — classic Many-vs-Many hidden-team social deduction contract (Town vs Mafia).
 
-Terminology: `loop` runs **contracts** as sealed **trials** across **seats** (lens-enforced).
-
 Classic rules (`[params]`: `seats = 6..9`, default 6; `max_days = 6`). Roles are dealt secretly
 via `vis=(seat,)` (every public `SeatSpec.role` is `"player"`): 2 **Mafia** (know each other and
 share a `PrivateDMs` channel), 1 **Doctor**, 1 **Detective**, the rest **Villagers**.
@@ -19,7 +17,7 @@ from typing import Any, Literal
 from pydantic import Field
 
 from loop.core import Outcome, SeatSpec
-from loop.kit import Action, PrivateDMs, PublicBoard, TickKit, TickState
+from loop.kit import Action, ContractState, PrivateDMs, PublicBoard, TurnContract
 
 SeatId = Literal[
     "seat_0", "seat_1", "seat_2", "seat_3", "seat_4", "seat_5", "seat_6", "seat_7", "seat_8"]
@@ -63,7 +61,7 @@ Acts = dict[str, Action]
 NIGHT_TOOLS = {"mafia": (Kill,), "doctor": (Save,), "detective": (Investigate,)}
 
 
-class MafiaState(TickState):
+class MafiaState(ContractState):
     """JSON-serializable game state saved on `--stop-at` pause."""
     max_days: int = 6
     roles: dict[str, str] = {}
@@ -94,7 +92,7 @@ def _living(state: MafiaState, side: str) -> list[str]:
     return [s for s in state.alive if _side(state.roles[s]) == side]
 
 
-class Mafia(TickKit):
+class Mafia(TurnContract):
     name = "mafia"
     actions = (Kill, Save, Investigate, Speak, Vote)
     State = MafiaState

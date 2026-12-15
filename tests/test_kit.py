@@ -886,7 +886,7 @@ async def test_kit_step_crash_is_an_env_error_and_default_step_is_abstract() -> 
 def test_kit_catalog_is_json_and_every_snippet_runs() -> None:
     catalog = kit.kit_catalog()
     assert [entry["name"] for entry in catalog] == [
-        "TickKit", "PublicBoard", "PrivateDMs", "AtomicLedger", "Marketplace"]
+        "TurnContract", "LiveContract", "PublicBoard", "PrivateDMs", "AtomicLedger", "Marketplace"]
     assert json.loads(json.dumps(catalog, allow_nan=False)) == catalog
     by_name = {entry["name"]: entry for entry in catalog}
     for entry in catalog:
@@ -907,24 +907,26 @@ def test_kit_catalog_is_json_and_every_snippet_runs() -> None:
     assert set(by_name["AtomicLedger"]["actions"]) >= {"transfer", "hold", "release", "refund"}
     assert set(by_name["Marketplace"]["actions"]) >= {
         "list_item", "search", "propose", "accept", "reject"}
-    assert set(by_name["TickKit"]["actions"]) >= {"step", "setup", "legal", "active"}
+    assert set(by_name["TurnContract"]["actions"]) >= {"step", "setup", "legal", "active"}
+    assert set(by_name["LiveContract"]["actions"]) >= {"on_action", "on_timeout", "legal", "active"}
+    assert {"duration_s", "max_actions"} <= set(by_name["LiveContract"]["options"])
     assert "public" in by_name["PublicBoard"]["visibility"]
     assert "(sender, recipient)" in by_name["PrivateDMs"]["visibility"]
 
 
 async def test_tickkit_doc_teaches_public_roles_and_resume_with_a_runnable_stateful_snippet(
         ) -> None:
-    (entry,) = [e for e in kit.kit_catalog() if e["name"] == "TickKit"]
+    (entry,) = [e for e in kit.kit_catalog() if e["name"] == "TurnContract"]
     for needle in ("`SeatSpec.role` is PUBLIC", "vis=(seat,)", 'vis="kernel"', "`--from`",
                    "setup(ctx)", "fresh log", "never deal"):
         assert needle in entry["summary"], needle
-    for needle in ("(TickState)", "ctx.trial.params", 'ctx.rng("deal", 0)', 'emit("brief"',
+    for needle in ("(ContractState)", "ctx.trial.params", 'ctx.rng("deal", 0)', 'emit("brief"',
                    "vis=(", "self.ledger.balances["):
         assert needle in entry["snippet"], needle
     scope: dict[str, Any] = {}
-    exec(compile(entry["snippet"], "TickKit", "exec"), scope)
-    contract = next(v for k, v in scope.items() if isinstance(v, type) and k != "TickKit"
-                    and issubclass(v, kit.TickKit))
+    exec(compile(entry["snippet"], "TurnContract", "exec"), scope)
+    contract = next(v for k, v in scope.items() if isinstance(v, type) and k != "TurnContract"
+                    and issubclass(v, kit.TurnContract))
     seats = tuple(s.seat_id for s in contract().seats({"cash": 5}))
     trial = Trial("t0", "snippet", {"cash": 5}, 7, "main", tuple((s, "x") for s in seats))
     runners = dict.fromkeys(seats, random_seat)

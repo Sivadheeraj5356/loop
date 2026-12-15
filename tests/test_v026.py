@@ -128,7 +128,7 @@ def test_action_specs_follow_the_phase_and_catalog_lists_the_hook() -> None:
     env.state.tick = 1
     assert [s.name for s in env.action_specs("a")] == ["take"]
     assert env.action_specs("b") == ()
-    (entry,) = [e for e in kit_catalog() if e["name"] == "TickKit"]
+    (entry,) = [e for e in kit_catalog() if e["name"] == "TurnContract"]
     assert "phase_actions" in entry["actions"]
 
 
@@ -378,9 +378,9 @@ def test_job_dir_named_like_a_placeholder_cannot_inject_data_into_the_page(tmp_p
 
 
 def test_viewer_has_no_http_and_no_spread_min_max() -> None:
-    from loop.export import _viewer_template
+    from loop.store import bundled_text
 
-    page = _viewer_template()
+    page = bundled_text("viewer.html", "src/loop/viewer.html")
     assert "http" not in page
     assert not re.search(r"Math\.(min|max)\(\s*\.\.\.(arr|series)", page)
     assert "renderStdout" in page and "stream-json" in page
@@ -646,9 +646,9 @@ def test_viewer_renders_stream_json_and_falls_back_to_plain_lines() -> None:
     node = shutil.which("node")
     if node is None:
         pytest.skip("node not installed")
-    from loop.export import _viewer_template
+    from loop.store import bundled_text
 
-    page = _viewer_template()
+    page = bundled_text("viewer.html", "src/loop/viewer.html")
     start = page.index("function streamParts")
     end = page.index("function renderStdout")
     script = page[start:end] + """

@@ -1,3 +1,6 @@
-"""Loop: multi-agent economic contract runtime."""
+"""Loop: run multi-agent contracts as sealed, seeded, lens-redacted trials."""
 
-__version__ = "0.2.7"
+from loop.core import load_contract
+
+__version__ = "0.2.8"
+__all__ = ["__version__", "load_contract"]

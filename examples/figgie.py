@@ -1,8 +1,5 @@
 """Figgie — Jane Street's open-outcry card trading contract (https://www.figgie.com/).
 
-Terminology: in `loop`, executable multi-agent games/mechanisms are **contracts** (never "sims"
-or "simulations"). Each run executes sealed **trials** across **seats** with lens-enforced privacy.
-
 Official Jane Street Figgie rules (verified against figgie.com & live app v1.3.7.1):
 - 4 seats (default: 10 cards each, $50 ante) or 5 seats (8 cards each, $40 ante); $350 starting
   bank each before ante ($300 / $310 trading cash), $200 pot per round. Multi-round series carry
@@ -26,7 +23,7 @@ from typing import Any, Literal
 from pydantic import Field
 
 from loop.core import Outcome, SeatSpec
-from loop.kit import Action, AtomicLedger, TickKit, TickState
+from loop.kit import Action, AtomicLedger, ContractState, TurnContract
 
 SUITS = ("spades", "clubs", "hearts", "diamonds")
 PARTNER = {"spades": "clubs", "clubs": "spades", "hearts": "diamonds", "diamonds": "hearts"}
@@ -67,7 +64,7 @@ class Order(Action):
         default=10, ge=1, le=99, description="Integer quote price $1-$99 (used by bid/offer).")
 
 
-class FiggieState(TickState):
+class FiggieState(ContractState):
     """JSON-serializable table state saved on `--stop-at` pause."""
 
     n_seats: int = 4
@@ -117,7 +114,7 @@ def _deal(n_seats: int, rng: Any) -> tuple[str, dict[str, int], dict[str, dict[s
     return common, counts, hands
 
 
-class Figgie(TickKit):
+class Figgie(TurnContract):
     name = "figgie"
     actions = (Order,)
     State = FiggieState

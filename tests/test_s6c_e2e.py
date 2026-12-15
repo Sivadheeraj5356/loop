@@ -194,10 +194,11 @@ def test_importing_the_cli_loads_no_optional_module() -> None:
 # ------------------------------------------------------------------ loop kit
 
 
-def test_kit_json_and_readable_catalog_cover_all_five_primitives(tmp_path: Path) -> None:
+def test_kit_json_and_readable_catalog_cover_all_six_primitives(tmp_path: Path) -> None:
     from loop.kit import kit_catalog
 
-    names = ["TickKit", "PublicBoard", "PrivateDMs", "AtomicLedger", "Marketplace"]
+    names = ["TurnContract", "LiveContract", "PublicBoard", "PrivateDMs", "AtomicLedger",
+             "Marketplace"]
     catalog = json.loads(_ok(tmp_path, "kit", "--json").stdout)
     assert [entry["name"] for entry in catalog] == names
     assert catalog == kit_catalog()

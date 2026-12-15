@@ -1,15 +1,10 @@
-"""Read-only views of finished runs: an ATIF-v1.8 export and a zero-dependency HTML replay.
-
-Both read a job (or one trial) strictly through `core.redact()`, so they see exactly what the
-lens may see: `kernel` is refused, `seq` is the redacted 0..N-1, and `seats/<id>/` sidecars
-are embedded only for the matching `seat:<id>`. Neither ever writes inside `runs/`.
-"""
+"""Read-only views of finished runs (ATIF-v1.8 export, zero-dependency HTML replay, terminal
+text), strictly through `core.redact()`: `kernel` is refused, `seq` is the redacted 0..N-1,
+`seats/<id>/` sidecars only for `seat:<id>`. Nothing is ever written inside `runs/`."""
 
 from __future__ import annotations
 
-import functools
 import html
-import importlib.resources
 import io
 import itertools
 import json
@@ -20,7 +15,6 @@ import shutil
 import statistics
 import sys
 import tempfile
-import textwrap
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -30,7 +24,7 @@ from rich.text import Text
 
 from loop import __version__
 from loop.core import Event, redact, scrub_tokens
-from loop.store import EVENTS_FILE, read_events, read_jsonl, read_result, trial_dirs
+from loop.store import EVENTS_FILE, bundled_text, read_events, read_jsonl, read_result, trial_dirs
 
 ATIF_VERSION = "ATIF-v1.8"
 SIDECARS = ("trajectory.json", "calls.jsonl", "turns.jsonl", "stdout.log")
@@ -75,11 +69,10 @@ _STEP = {
     **_obj({"step_id": {"type": "integer", "minimum": 1}, "timestamp": _opt("string"),
             "source": {"enum": ["system", "user", "agent"]}, "model_name": _opt("string"),
             "reasoning_effort": _opt("string", "number"), "message": _CONTENT,
-            "reasoning_content": _opt("string"),
-            "tool_calls": {"type": ["array", "null"], "items": _TOOL_CALL},
-            "observation": _OBSERVATION, "metrics": _METRICS,
-            "is_copied_context": _opt("boolean"), "llm_call_count": _opt("integer"),
-            "extra": _EXTRA}, "step_id", "source", "message"),
+            "reasoning_content": _opt("string"), "observation": _OBSERVATION, "metrics": _METRICS,
+            "tool_calls": {"type": ["array", "null"], "items": _TOOL_CALL}, "extra": _EXTRA,
+            "is_copied_context": _opt("boolean"), "llm_call_count": _opt("integer")},
+           "step_id", "source", "message"),
     # Harbor: LLM-only fields exist only on `source: "agent"` steps.
     "if": {"properties": {"source": {"const": "agent"}}},
     "else": {"properties": dict.fromkeys(_AGENT_ONLY, {"type": "null"})},
@@ -91,16 +84,14 @@ ATIF_SCHEMA: dict[str, Any] = {
         "schema_version": {"const": ATIF_VERSION}, "session_id": _opt("string"),
         "trajectory_id": _opt("string"),
         "agent": _obj({"name": {"type": "string"}, "version": {"type": "string"},
-                       "model_name": _opt("string"),
-                       "tool_definitions": {"type": ["array", "null"],
-                                            "items": {"type": "object"}},
-                       "extra": _EXTRA}, "name", "version"),
+                       "model_name": _opt("string"), "extra": _EXTRA, "tool_definitions": {
+                           "type": ["array", "null"], "items": {"type": "object"}}},
+                      "name", "version"),
         "steps": {"type": "array", "items": _STEP}, "notes": _opt("string"),
-        "final_metrics": _obj({"total_prompt_tokens": _opt("integer"),
-                               "total_completion_tokens": _opt("integer"),
-                               "total_cached_tokens": _opt("integer"),
-                               "total_cost_usd": _opt("number"), "total_steps": _opt("integer"),
-                               "extra": _EXTRA}, nullable=True),
+        "final_metrics": _obj({**dict.fromkeys(("total_prompt_tokens", "total_completion_tokens",
+                                                "total_cached_tokens", "total_steps"),
+                                               _opt("integer")),
+                               "total_cost_usd": _opt("number"), "extra": _EXTRA}, nullable=True),
         "continued_trajectory_ref": _opt("string"), "extra": _EXTRA,
         "subagent_trajectories": {"type": ["array", "null"], "items": {"$ref": "#"}},
     }, "schema_version", "agent", "steps"),
@@ -208,12 +199,6 @@ def export_atif(target: Path, lens: str = "public") -> dict[str, Any]:
 # ------------------------------------------------ HTML replay (`loop view`)
 
 
-def _viewer_template() -> str:
-    res = importlib.resources.files("loop").joinpath("viewer.html")
-    return res.read_text(encoding="utf-8") if res.is_file() else (
-        Path(__file__).with_name("viewer.html").read_text(encoding="utf-8"))
-
-
 def _inert_json(obj: Any) -> str:
     """JSON safe inside a `<script>` block: no `<`, `>` or `&` survives to end or open a tag."""
     text = json.dumps(obj, allow_nan=False)  # no sort_keys: the contract's metric order stays
@@ -235,7 +220,7 @@ def render_html(target: Path, lens: str = "public") -> str:
         if seat_id is not None:
             entry["sidecars"] = _sidecars(trial_dir, seat_id)
         trials.append(entry)
-    page = _viewer_template()
+    page = bundled_text("viewer.html", "src/loop/viewer.html")
     fill = {"JOB": html.escape(job_id), "LENS": html.escape(lens), "COUNT": str(len(trials)),
             "VERSION": html.escape(__version__),
             "DATA": _inert_json({"job_id": job_id, "lens": lens, "trials": trials})}
@@ -259,7 +244,7 @@ _VIOLATION = re.compile(r"(?:^|_)(?:violations?|conservation_error)$")
 _SEAT_KEY = re.compile(r"^(.+?)_((?:seat|player|agent|firm|worker)_?\d+)$")
 _USAGE = (("input_tokens", "input_tokens"), ("cache_read_tokens", "cache_read_input_tokens"),
           ("cache_write_tokens", "cache_creation_input_tokens"), ("output_tokens", "output_tokens"))
-_CONTROL = re.compile("[\x00-\x1f\x7f-\x9f  ]")
+_CONTROL = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 _NAMED = {"\n": "\\n", "\r": "\\r", "\t": "\\t"}
 
 
@@ -636,11 +621,8 @@ def summarize_trial(view: dict[str, Any]) -> dict[str, Any]:
 
 
 def aggregate_metrics(trials: list[dict[str, Any]]) -> dict[str, Any]:
-    """Per-numeric-metric mean, sample std, min, max and n over the completed trials.
-
-    Takes `summarize_trial` digests or `trial_view` dicts (a raw trial's metrics live in its
-    `result`).
-    """
+    """Per-numeric-metric mean, sample std, min, max and n over the completed trials (of
+    `summarize_trial` digests or `trial_view` dicts)."""
     def metrics_of(t: dict[str, Any]) -> tuple[str | None, dict[str, Any]]:
         r = t["result"] if "result" in t else t
         return (r or {}).get("status"), (r or {}).get("metrics") or {}
@@ -690,28 +672,6 @@ def render_inspect_text(trials: list[dict[str, Any]], lens: str, *, summary: boo
     if summary and len(trials) > 1:
         lines.extend(format_aggregate_lines(aggregate_metrics(trials)))
     return lines
-
-
-def print_kit(catalog: list[dict[str, Any]], py_seat: str, seat_source: str) -> None:
-    """`loop kit` on a TTY: a rule per helper, aligned options/hooks, highlighted snippets."""
-    from rich.rule import Rule
-    from rich.syntax import Syntax
-    from rich.table import Table
-
-    con = Console(markup=False, highlight=False, emoji=False)
-    code = functools.partial(Syntax, lexer="python", theme="ansi_dark", background_color="default")
-    for e in catalog:
-        con.print(Rule(Text(e["name"], style="bold cyan"), align="left"))
-        con.print(e["summary"], Text.assemble(("visibility: ", "dim"), e["visibility"]), sep="\n")
-        grid = Table.grid(padding=(0, 2))
-        for label, key in (("option", "options"), ("hook", "actions")):
-            for name, sig in e[key].items():  # `(self, s: 'X')` reads as `(s: X)`
-                sig = re.sub(r"'([^']*)'", r"\1", re.sub(r"\(self(, )?", "(", sig))
-                grid.add_row(Text(label, "dim"), Text(name, "bold"), Text(sig))
-        con.print(grid, code(e["snippet"].rstrip()), "", soft_wrap=True)  # code: no wrap/crop
-    head, _, body = py_seat.partition("\n    ")
-    con.print(Rule(Text("py= seats", style="bold cyan"), align="left"), " ".join(head.split()))
-    con.print(code(textwrap.dedent("    " + body) + "\n" + seat_source), soft_wrap=True)
 
 
 def write_out(text: str, output: Path | None, *sealed: Path) -> None:

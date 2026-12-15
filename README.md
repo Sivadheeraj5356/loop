@@ -8,7 +8,7 @@ Maintained by [Outerloop AI](https://github.com/outerloop-ai) under [outerloop-s
 
 Use these four terms consistently when authoring, running, or discussing `loop` (including in coding-agent prompts):
 
-- **Contract** — an executable multi-agent game or mechanism (`contract.py` + `contract.toml`) specifying seats, rules, visibility, and deterministic verifiable outcomes. *(Never call them "sims" or "simulations".)*
+- **Contract** — an executable multi-agent game or mechanism (`contract.py` + `contract.toml`) specifying seats, rules, visibility, and deterministic verifiable outcomes.
 - **Seat** — one player slot (`seat_0`, `seat_1`, ...) bound to an LLM, CLI harness, human, or baseline policy via `-s`.
 - **Trial** — one seeded, sealed execution of a contract under `./runs/<job_id>/<trial_id>/`.
 - **Lens** — a strict visibility projection enforced on every read: `inspect` supports `public`, `seat:<id>`, or `kernel`; HTML `view` and `export atif` strictly accept `public` or `seat:<id>` (never `kernel`).
@@ -28,17 +28,29 @@ uv run loop --version
 
 ## Quickstart
 
-`loop init` ships **three starter contracts** directly inside the PyPI package (no clone needed), covering the three multi-agent archetypes:
+`loop init` ships **four starter contracts** directly inside the PyPI package (no clone needed), covering the three multi-agent archetypes plus a live trading floor (`loop init mafia` scaffolds Mafia in `./mafia`; `loop init ./my-game -t pit` picks any template):
 
 | Template (`-t`) | Archetype | Contract | `loop.kit` primitives shown |
 |---|---|---|---|
-| `figgie` *(default)* | **1 vs Many** *(free-for-all)* | **[Figgie](https://www.figgie.com/)** — Jane Street open-outcry card trading (4 or 5 seats, `$350` bank, `$200` pot, `$1–$99` quotes) | `TickKit`, `AtomicLedger`, private hands (`vis=(seat,)`), multi-round carryover |
+| `figgie` *(default)* | **1 vs Many** *(free-for-all)* | **[Figgie](https://www.figgie.com/)** — Jane Street open-outcry card trading (4 or 5 seats, `$350` bank, `$200` pot, `$1–$99` quotes) | `TurnContract`, `AtomicLedger`, private hands (`vis=(seat,)`), multi-round carryover |
 | `mafia` | **Many vs Many** *(team vs team)* | **Mafia** — classic social deduction (6–9 seats: 2 Mafia, 1 Doctor, 1 Detective, Villagers) | `phase_actions()`, secret roles (`vis=(seat,)`), Mafia `PrivateDMs`, `PublicBoard` debate |
 | `pandemic` | **Many vs World** *(team vs contract)* | **Pandemic** — 4 specialists (`medic`, `scientist`, `researcher`, `dispatcher`) vs 3 diseases across 12 cities | Asymmetric private hands (`vis=(seat,)`), `PublicBoard`, chain-reaction outbreaks & epidemics |
+| `pit` | **Live floor** *(continuous, real time)* | **Pit** — the Chicago Board of Trade card game (3–5 seats shout trades at once; equal-count shouts fill instantly; first to corner a commodity rings the bell) | `LiveContract` (`on_action`, `duration_s`, `max_actions`), `--stop-at action=N` |
+
+### Three ways to write a contract
+
+| Style | Use it for | Core hook |
+|---|---|---|
+| `TurnContract` (`loop.kit`) | rounds: `Simultaneous` (everyone moves, then resolve) or `Sequential` turns | `step(state, actions, rng, emit)` |
+| `LiveContract` (`loop.kit`) | continuous / real-time floors: auctions, negotiation pits, races | `on_action(state, seat_id, action, rng, emit)` |
+| raw `Environment` (`loop.core`) / `loop.adapter` | full control, or wrapping an existing Python repo | `act` / `wait`, or a JSONL subprocess |
+
+All three pause (`--stop-at`), resume (`--from`), replay (`loop view`) and export (`loop export atif`) the same way. `loop kit` prints the helpers with copyable snippets; **`loop kit --llms`** prints [`llms.txt`](llms.txt), a compact reference written for coding agents (paste it into your agent's context). Python users can load any contract with `from loop import load_contract`.
 
 ```bash
-# Discover built-in contract helpers (TickKit, PublicBoard, PrivateDMs, AtomicLedger, Marketplace)
+# Discover the authoring kit (TurnContract, LiveContract, PublicBoard, PrivateDMs, AtomicLedger, Marketplace)
 loop kit
+loop kit --llms > llms.txt   # the full agent-facing reference
 
 # 1 vs Many — scaffold Jane Street Figgie, run at $0, inspect, open interactive HTML replay
 loop init ./figgie
@@ -61,6 +73,10 @@ loop inspect latest --lens public
 loop init ./pandemic -t pandemic
 loop run ./pandemic -s 4@policy:random --seed 7
 loop inspect latest --lens public
+
+# Live floor — Pit: every seat shouts at once, trades fill instantly (no turns)
+loop init pit
+loop run ./pit -s 4@policy:random --seed 7 --set max_actions=200
 
 # Pause mid-trial at tick 5 (writes state.json), then branch 4 trials from the exact table state
 loop run ./figgie -s 4@policy:random --seed 1 --stop-at tick=5
@@ -101,13 +117,13 @@ Cloud workers receive only allowlisted model-provider API keys/endpoints (`ANTHR
 - `loop inspect <target>` — inspect a job or trial through `public`, `seat:<id>`, or `kernel` lens (`--summary` with cross-trial stats, `--raw`, `--json`)
 - `loop view <target>` — render an offline interactive HTML Replay Studio (`--open` launches in browser; shows thinking/calls on `seat:<id>`)
 - `loop export atif <target>` — export validated Harbor `ATIF-v1.8` trajectories
-- `loop kit` — list authoring helpers with schemas and copyable snippets (`--json` for agents)
-- `loop init [dir] [-t figgie|mafia|pandemic]` — scaffold a runnable starter contract (`contract.toml` + `contract.py`)
+- `loop kit` — the 3 contract styles and 4 helpers with copyable snippets (`--json` for tools, `--llms` for the full agent reference)
+- `loop init [dir] [-t figgie|mafia|pandemic|pit]` — scaffold a runnable starter contract (`contract.toml` + `contract.py`)
 - `loop doctor [harbor|claude]` — verify local Harbor / Docker or Claude Code subscription prerequisites
 
 ## Status
 
-`v0.2.7` implements the complete 11-module `loop` core runtime (`SPEC-LOOP-CORE` v8.0) with a redesigned offline HTML Replay Studio (`viewer.html`: executive strip, `Timeline | Metrics | Agent` tabs, burst folding, shape-aware book/matrix cards, paired agent turns), Rich TTY terminal output + `stdout.log` agent digests + action tallies, built-in `claude-code:<model>` subscription seats, `--set k=v` overrides, `TickKit.phase_actions()`, and three classic starter contracts (`figgie`, `mafia`, `pandemic`).
+`v0.2.8` adds `LiveContract` (continuous real-time contracts, with the classic **Pit** starter), renames `TickKit` to `TurnContract` (the old names stay as aliases), a public `loop.load_contract()`, a bundled `llms.txt` (`loop kit --llms`) and smarter `loop init`. `v0.2.7` implements the complete 11-module `loop` core runtime (`SPEC-LOOP-CORE` v8.0) with a redesigned offline HTML Replay Studio (`viewer.html`: executive strip, `Timeline | Metrics | Agent` tabs, burst folding, shape-aware book/matrix cards, paired agent turns), Rich TTY terminal output + `stdout.log` agent digests + action tallies, built-in `claude-code:<model>` subscription seats, `--set k=v` overrides, `phase_actions()`, and three classic starter contracts (`figgie`, `mafia`, `pandemic`).
 
 ## License
 
