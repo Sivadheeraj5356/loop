@@ -575,6 +575,24 @@ def test_cloud_worker_failure_is_sealed_as_an_infra_error(tmp_path: Path) -> Non
     assert "quota exceeded" in result["reason"]
 
 
+@pytest.mark.xfail(strict=True, reason="v0.2.1: infra Next: hint")
+def test_infra_failure_points_first_time_users_at_the_kernel_lens_and_job_log(
+        tmp_path: Path) -> None:
+    proc = _loop(tmp_path, "run", str(SEALED_BID), "-s", "1@anthropic/claude-haiku-5-5",
+                 "-s", "1@policy:random", env={"ANTHROPIC_API_KEY": ""})
+    assert proc.returncode == 1 and "Traceback" not in proc.stderr
+    job = _jobs(tmp_path)[0].name
+    assert "fault=infra" in proc.stdout and "ANTHROPIC_API_KEY" not in proc.stdout  # public
+    assert f"Next: loop inspect {job} --lens kernel" in proc.stdout
+    assert f"runs/{job}/job.log" in proc.stdout
+    kernel = _ok(tmp_path, "inspect", job, "--lens", "kernel").stdout.splitlines()[0]
+    assert "missing ANTHROPIC_API_KEY" in kernel  # following the hint finds the real cause
+    assert "missing ANTHROPIC_API_KEY" in (tmp_path / "runs" / job / "job.log").read_text()
+    ok = _ok(tmp_path, "run", str(SEALED_BID), *RANDOM)
+    assert f"Next: loop inspect {_jobs(tmp_path)[-1].name} --lens public" in ok.stdout
+    assert "--lens kernel" not in ok.stdout
+
+
 # ------------------------------------------------------------------ suite.toml
 
 
