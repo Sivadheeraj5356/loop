@@ -32,15 +32,16 @@ class KitError(ValueError):
 
 def _amount(value: Any, *, zero_ok: bool = False) -> Decimal:
     """Parse an amount exactly: finite, non-negative, at most 6 decimals, never a bool."""
+    clean = isinstance(value, int | float | str | Decimal) and not isinstance(value, bool)
     try:
-        amount = Decimal(str(value))
-        clean = (isinstance(value, int | float | str | Decimal) and not isinstance(value, bool)
-                 and amount.is_finite() and 0 <= amount < _LIMIT
+        amount = Decimal(str(value)) if clean else Decimal("NaN")
+        clean = (clean and amount.is_finite() and 0 <= amount < _LIMIT
                  and amount == amount.quantize(_PLACES) and (zero_ok or amount > 0))
-    except InvalidOperation:
+    except (InvalidOperation, ValueError):
         clean = False
     if not clean:
-        raise KitError(f"not a finite amount below 1e12 with <= 6 decimals: {value!r}")
+        label = "<int>" if isinstance(value, int) and value.bit_length() > 100 else repr(value)
+        raise KitError(f"not a finite amount below 1e12 with <= 6 decimals: {label}")
     return amount
 
 
@@ -51,9 +52,9 @@ def _plain(amount: Decimal) -> int | str:
 
 class AtomicLedger:
     """Double-entry balances and escrows in exact decimals: `sum(balances) + sum(escrows)` never
-    changes, and a refused call raises `KitError` having changed nothing. Visibility: emits no
-    events, so publish balances yourself with whatever `vis` the contract wants.
+    changes, and refused calls raise `KitError` unchanged. Visibility: emits no events.
 
+        from loop.kit import AtomicLedger
         ledger = AtomicLedger({"a": 100, "b": 0})
         ledger.transfer("a", "b", 25, ref="rent-1")  # repeating a ref never pays twice
         ledger.hold("a", 10, "bet")  # then ledger.release("bet", "b") or ledger.refund("bet")
@@ -63,9 +64,10 @@ class AtomicLedger:
         self.escrows: dict[str, tuple[str, Decimal]] = {}  # escrow_id -> (payer, amount)
         self.refs: dict[str, tuple[str, str, Decimal]] = {}  # ref -> the transfer it paid for
         self.initial_total = self.total()
+        if self.initial_total >= _LIMIT:
+            raise KitError("ledger total must be below 1e12")
 
     def total(self) -> Decimal:
-        """Everything held, escrows included: always equal to `initial_total`."""
         return sum([*self.balances.values(), *(v for _, v in self.escrows.values())], Decimal(0))
 
     def _debit(self, seat_id: str, amount: Decimal) -> None:
@@ -74,7 +76,6 @@ class AtomicLedger:
         self.balances[seat_id] -= amount
 
     def transfer(self, src: str, dst: str, amount: float, *, ref: str | None = None) -> bool:
-        """Move `amount`; a repeated `ref` moves nothing (False) or, if it differs, is refused."""
         moved = (src, dst, _amount(amount))
         if ref is not None and ref in self.refs:
             if self.refs[ref] != moved:
@@ -89,7 +90,6 @@ class AtomicLedger:
         return True
 
     def hold(self, seat_id: str, amount: float, escrow_id: str) -> None:
-        """Move `amount` out of `seat_id` into a new escrow."""
         held = _amount(amount)
         if escrow_id in self.escrows:
             raise KitError(f"escrow {escrow_id!r} is already held")
@@ -97,13 +97,11 @@ class AtomicLedger:
         self.escrows[escrow_id] = (seat_id, held)
 
     def release(self, escrow_id: str, dst: str) -> None:
-        """Pay an escrow out to `dst`; an escrow pays out once."""
         if escrow_id not in self.escrows or dst not in self.balances:
             raise KitError(f"cannot release escrow {escrow_id!r} to {dst!r}")
         self.balances[dst] += self.escrows.pop(escrow_id)[1]
 
     def refund(self, escrow_id: str) -> None:
-        """Return an escrow to the seat that funded it."""
         self.release(escrow_id, self.escrows.get(escrow_id, ("",))[0])
 
     def to_state(self) -> dict[str, Any]:
@@ -115,16 +113,20 @@ class AtomicLedger:
     def from_state(cls, state: dict[str, Any]) -> AtomicLedger:
         ledger = cls(state["balances"])  # a hand-edited total becomes the new invariant
         ledger.escrows = {k: (s, _amount(v)) for k, (s, v) in state["escrows"].items()}
+        if any(s not in ledger.balances for s, _ in ledger.escrows.values()):
+            raise KitError("escrow payer must exist in balances")
         ledger.refs = {k: (s, d, _amount(v)) for k, (s, d, v) in state["refs"].items()}
         ledger.initial_total = ledger.total()
+        if ledger.initial_total >= _LIMIT:
+            raise KitError("ledger total must be below 1e12")
         return ledger
 
 
 class PublicBoard:
-    """Broadcast channel. `"free"` posts any non-empty string and sets `free_text = True`;
-    `"template"` posts only `{"template": name, "fields": {...}}` drawn from fixed choices.
-    Visibility: every post is a vis="public" `board.post` event, seen by all seats and lenses.
+    """Broadcast channel (`"free"` requires `free_text = True` on `TickKit`; `"template"` uses
+    fixed choices). Visibility: every post is a vis="public" `board.post` event.
 
+        from loop.kit import PublicBoard
         PublicBoard().post(emit, "a", "selling wheat")  # free text
         menu = PublicBoard("template", {"offer": {"item": ["wheat", "ore"], "price": [1, 2]}})
         menu.post(emit, "a", {"template": "offer", "fields": {"item": "ore", "price": 2}})
@@ -154,20 +156,20 @@ class PublicBoard:
         return event
 
     def to_state(self) -> dict[str, Any]:
-        return {"mode": self.mode, "templates": self.templates, "posts": self.posts}
+        return copy.deepcopy({"mode": self.mode, "templates": self.templates, "posts": self.posts})
 
     @classmethod
     def from_state(cls, state: dict[str, Any]) -> PublicBoard:
         board = cls(state["mode"], state["templates"] or None)
-        board.posts = list(state["posts"])
+        board.posts = copy.deepcopy(state["posts"])
         return board
 
 
 class PrivateDMs:
-    """Pair-scoped free text. `topology` (seat -> the seats it may write to) limits who may
-    message whom; without one the kernel still refuses seats outside the trial. Visibility:
-    each `dm` event is vis=(sender, recipient), hidden from every other seat and lens.
+    """Pair-scoped free text (requires `free_text = True` on `TickKit`); optional `topology` limits
+    allowed neighbors. Visibility: each `dm` event is vis=(sender, recipient).
 
+        from loop.kit import PrivateDMs
         dms = PrivateDMs()  # or PrivateDMs({"a": ["b"], "b": ["a"]})
         dms.send(emit, "a", "b", "psst")
     """
@@ -185,30 +187,25 @@ class PrivateDMs:
                     vis=(sender, recipient), seat=sender)
 
 
-# ------------------------------------------------------------------------------------------
-# `OrderItem`, `OrderProposal` and `shingle_overlap_score` are vendored BY COPY (never imported)
-# from microsoft/multi-agent-marketplace @ 9a651c7 (marketplace/actions/messaging.py and
-# marketplace/protocol/search/lexical_algo.py), condensed; `Marketplace.search` re-implements
-# its `simple` / `filtered` / `lexical` searches over an in-memory catalog. Upstream licence:
-#   MIT License. Copyright (c) Microsoft Corporation.
-#   Permission is hereby granted, free of charge, to any person obtaining a copy of this
-#   software and associated documentation files (the "Software"), to deal in the Software
-#   without restriction, including without limitation the rights to use, copy, modify, merge,
-#   publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons
-#   to whom the Software is furnished to do so, subject to the following conditions:
-#   The above copyright notice and this permission notice shall be included in all copies or
-#   substantial portions of the Software.
-#   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
-#   INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR
-#   PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE
-#   FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
-#   OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-#   DEALINGS IN THE SOFTWARE.
-# ------------------------------------------------------------------------------------------
+# Vendored BY COPY (never imported) from microsoft/multi-agent-marketplace @ 9a651c7
+# (messaging.py, lexical_algo.py); search re-implemented in-memory. MIT License:
+# Copyright (c) Microsoft Corporation. Permission is hereby granted, free of charge, to any person
+# obtaining a copy of this software and associated documentation files (the "Software"), to deal in
+# the Software without restriction, including without limitation the rights to use, copy, modify,
+# merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons
+# to whom the Software is furnished to do so, subject to the following conditions: The above
+# copyright notice and this permission notice shall be included in all copies or substantial
+# portions of the Software. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+# OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+# PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
+# LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+# OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+# IN THE SOFTWARE.
 
 
 class OrderItem(BaseModel):
     """An item in an order with quantity and pricing."""
+    model_config = ConfigDict(allow_inf_nan=False)
     id: str = Field(description="Menu item ID from the business")
     item_name: str = Field(description="Name of the item")
     quantity: int = Field(description="Quantity ordered", ge=1)
@@ -217,6 +214,7 @@ class OrderItem(BaseModel):
 
 class OrderProposal(BaseModel):
     """Order proposal details sent by service agents to customers."""
+    model_config = ConfigDict(allow_inf_nan=False, extra="forbid")
     type: Literal["order_proposal"] = "order_proposal"
     id: str = Field(description="The unique id of this proposal", min_length=1)
     items: list[OrderItem] = Field(min_length=1, description="Required; the OrderItem list")
@@ -233,16 +231,13 @@ def shingle_overlap_score(query: str, doc: str, k: int = 4) -> float:
         return {s[i : i + k] for i in range(len(s) - k + 1)}
     shingles_query = get_shingles(query)
     return len(shingles_query.intersection(get_shingles(doc))) / len(shingles_query)
-# ----------------------------------------------------------------- end of vendored MIT code
 
 
 class Marketplace:
-    """Catalog and order proposals settled through an `AtomicLedger` (one market per ledger).
-    `accept` pays `total_price` buyer -> seller in one ledger transfer keyed by the proposal:
-    however often it is retried the money moves exactly once, or not at all. Visibility: emits
-    no events, so publish listings, proposals and receipts yourself.
+    """Catalog and order proposals settled idempotently through one `AtomicLedger`. Visibility:
+    emits no events, so publish listings, proposals and receipts yourself.
 
-        from loop.kit import AtomicLedger
+        from loop.kit import AtomicLedger, Marketplace
         market = Marketplace(AtomicLedger({"buyer": 50, "seller": 0}))
         market.list_item("seller", "tea", "Green Tea", 4.5, rating=4.7)
         tea = market.search("lexical", "tea")["items"][0]  # or "simple" / "filtered"
@@ -288,22 +283,29 @@ class Marketplace:
                 "total_pages": -(-len(items) // limit)}
 
     def propose(self, buyer: str, seller: str, items: Sequence[OrderItem | dict[str, Any]], *,
-                total_price: float | None = None, **details: str | None) -> OrderProposal:
-        """Open an order. `total_price` defaults to the exact sum of quantity x unit price;
-        `details` are the optional `OrderProposal` fields (`special_instructions`, ...)."""
+                total_price: float | None = None, special_instructions: str | None = None,
+                estimated_delivery: str | None = None,
+                expiry_time: str | None = None) -> OrderProposal:
+        """Open an order; `total_price` defaults to the exact sum of quantity x unit price."""
         if buyer == seller or not {buyer, seller} <= set(self.ledger.balances):
             raise KitError(f"buyer {buyer!r} and seller {seller!r} must be two ledger accounts")
         try:
             lines = [OrderItem.model_validate(item) for item in items]
-            if total_price is None:
-                total_price = sum(Decimal(str(i.unit_price)) * i.quantity for i in lines)
-            proposal = OrderProposal(id=f"p{len(self.proposals) + 1}", items=lines,
-                                     total_price=float(_amount(total_price)), **details)
-            _amount(proposal.total_price)  # the shown total is exactly what the ledger moves
+            for line in lines:
+                _amount(line.unit_price, zero_ok=True)
+            exact = _amount(sum(Decimal(str(i.unit_price)) * i.quantity for i in lines)
+                            if total_price is None else total_price)
+            shown = float(exact)
+            if _amount(shown) != exact:
+                raise KitError(f"total_price {exact} is not exact as a JSON float")
+            pid = f"p{max((int(k[1:]) for k in self.proposals if k[1:].isdigit()), default=0) + 1}"
+            proposal = OrderProposal(
+                id=pid, items=lines, total_price=shown, special_instructions=special_instructions,
+                estimated_delivery=estimated_delivery, expiry_time=expiry_time)
         except ValidationError as exc:
             raise KitError(str(exc)) from exc
-        self.proposals[proposal.id] = {"buyer": buyer, "seller": seller, "status": "open",
-                                       "key": None, "proposal": proposal.model_dump(mode="json")}
+        self.proposals[pid] = {"buyer": buyer, "seller": seller, "status": "open", "key": None,
+                               "proposal": proposal.model_dump(mode="json")}
         return proposal
 
     def _record(self, proposal_id: str, closed: str) -> dict[str, Any]:
@@ -335,7 +337,7 @@ class Marketplace:
     @classmethod
     def from_state(cls, state: dict[str, Any], ledger: AtomicLedger) -> Marketplace:
         market = cls(ledger)
-        market.listings, market.proposals = dict(state["listings"]), dict(state["proposals"])
+        market.listings, market.proposals = copy.deepcopy((state["listings"], state["proposals"]))
         return market
 
 
@@ -346,25 +348,24 @@ class Action(BaseModel):
 
 class TickState(BaseModel):
     """A contract's JSON state; `tick` counts the `step` calls completed so far."""
-    tick: int = 0
+    model_config = ConfigDict(extra="forbid")
+    tick: int = Field(default=0, ge=0)
 
 
 class TickKit:
-    """A contract as class attributes plus `seats()` and `step()`. Each tick opens with
-    `ctx.boundary("tick", tick)`, so `--stop-at tick=N` pauses before tick N and `--from` resumes
-    there: `State` and every helper stored on `self` are saved and restored as JSON. Visibility:
-    `tick` events are public; `setup`, `opening` and `step` choose `vis` for all they emit.
+    """Tick-scheduled contract base (`Simultaneous` or `Sequential`) with automatic JSON snapshots
+    and `ctx.boundary("tick", tick)` pause hooks. Set `free_text = True` on the class when using
+    free-text helpers (`PublicBoard("free")`, `PrivateDMs`). Visibility: `tick` events are public.
 
         from loop.core import Outcome, SeatSpec
-        from loop.kit import Action, Sequential
-        class Bid(Action):  # the tool "bid"; a docstring here would describe it to agents
+        from loop.kit import Action, Sequential, TickKit
+        class Bid(Action):  # tool "bid"; a docstring describes it to agents
             amount: int
         class Auction(TickKit):
-            schedule, actions = Sequential, (Bid,)  # default Simultaneous: all seats each tick
-            def seats(self, params):
-                return (SeatSpec("a", "bidder"), SeatSpec("b", "bidder"))
+            schedule, actions = Sequential, (Bid,)
+            def seats(self, params): return (SeatSpec("a", "bidder"), SeatSpec("b", "bidder"))
             def step(self, state, actions, rng, emit):
-                emit("bids", {seat: bid.amount for seat, bid in actions.items()})
+                emit("bids", {s: b.amount for s, b in actions.items()})
                 return Outcome("completed", None, {}) if state.tick == 2 else None
     """
     schedule: str = Simultaneous
@@ -375,29 +376,29 @@ class TickKit:
     _due: Sequence[str] = ()
 
     def setup(self, ctx: EnvContext) -> TickState:
-        """Build helpers on `self`, return the opening state; a resume lays its snapshot over."""
         return self.State()
 
     def opening(self, state: TickState, emit: Callable[..., Event]) -> None:
-        """Emit what seats should see first, on a fresh start and on a resume alike."""
+        pass
 
     def active(self, state: TickState) -> Sequence[str]:
-        """Seats still playing, in turn order."""
         return self.seat_ids
 
     def legal(self, state: TickState, seat_id: str, action: BaseModel) -> str | None:
-        """Why `action` is not allowed now (the seat may retry), or None."""
+        return None
 
     def step(self, state: TickState, actions: dict[str, BaseModel], rng: random.Random,
              emit: Callable[..., Event]) -> Outcome | None:
-        """Apply this tick's `{seat_id: action}`; return an `Outcome` to end, None to go on."""
         raise NotImplementedError(f"{type(self).__name__} must define step()")
 
     @functools.cached_property
     def _tools(self) -> dict[str, tuple[ActionSpec, type[BaseModel]]]:
         tools = {}
         for model in self.actions:
-            name = re.sub(r"(?<!^)(?=[A-Z])", "_", model.__name__).lower()
+            name = re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", "_",
+                          model.__name__).lower()
+            if name in tools:
+                raise ValueError(f"duplicate action tool name: {name!r}")
             schema = model.model_json_schema()
             tools[name] = (ActionSpec(name, schema.get("description", name), schema), model)
         return tools
@@ -417,6 +418,8 @@ class TickKit:
         self._restored = (self.State.model_validate(state["state"]), state.get("helpers", {}))
 
     async def start(self, ctx: EnvContext) -> None:
+        if self.schedule not in (Simultaneous, Sequential):
+            raise ValueError(f"schedule must be Simultaneous or Sequential, got {self.schedule!r}")
         self.seat_ids = tuple(s.seat_id for s in self.seats(ctx.trial.params))
         self.state = self.setup(ctx)
         if self._restored is not None:
@@ -425,7 +428,8 @@ class TickKit:
                 old = getattr(self, name)
                 deps = (old.ledger,) if isinstance(old, Marketplace) else ()
                 vars(old).update(vars(type(old).from_state(snapshot, *deps)))
-        if not self.free_text and any(getattr(h, "free_text", False) for h in vars(self).values()):
+        if not getattr(type(self), "free_text", False) and any(
+                getattr(h, "free_text", False) for h in vars(self).values()):
             raise RuntimeError(f"{type(self).__name__} uses a free-text helper: declare"
                                " `free_text = True` on the contract class")
         self.opening(self.state, ctx.emit)
@@ -467,6 +471,9 @@ class TickKit:
         """Nothing to release."""
 
 
+_TICK_HOOKS = ("seats", "setup", "opening", "active", "legal", "step")
+
+
 def kit_catalog() -> list[dict[str, Any]]:
     """What `loop kit [--json]` prints, read off each class: options, methods, docstring."""
     catalog = []
@@ -475,14 +482,15 @@ def kit_catalog() -> list[dict[str, Any]]:
         summary, _, visibility = " ".join(text.split()).partition(" Visibility: ")
         options = {p.name: "required" if p.default is p.empty else repr(p.default)
                    for p in inspect.signature(cls).parameters.values()}
-        if cls is TickKit:  # configured by class attributes, not constructor arguments
+        actions = {name: str(inspect.signature(member))
+                   for name, member in inspect.getmembers(cls, inspect.isroutine)
+                   if not name.startswith("_")}
+        if cls is TickKit:  # configured by class attributes and author hooks
             options = {k: getattr(v := getattr(cls, k), "__name__", repr(v))
                        for k in ("schedule", "actions", "State", "free_text")}
+            actions = {"seats": "(self, params: dict[str, Any]) -> tuple[SeatSpec, ...]",
+                       **{k: actions[k] for k in _TICK_HOOKS if k in actions}}
         catalog.append({
-            "name": cls.__name__, "summary": summary, "options": options,
-            "actions": {name: str(inspect.signature(member))
-                        for name, member in inspect.getmembers(cls, inspect.isroutine)
-                        if not name.startswith("_")},
-            "visibility": visibility,
-            "snippet": f"from loop.kit import {cls.__name__}\n{inspect.cleandoc(snippet)}\n"})
+            "name": cls.__name__, "summary": summary, "options": options, "actions": actions,
+            "visibility": visibility, "snippet": f"{inspect.cleandoc(snippet)}\n"})
     return catalog

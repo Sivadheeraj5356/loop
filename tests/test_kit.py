@@ -882,3 +882,54 @@ def test_kit_catalog_is_json_and_every_snippet_runs() -> None:
     assert set(by_name["TickKit"]["actions"]) >= {"step", "setup", "legal", "active"}
     assert "public" in by_name["PublicBoard"]["visibility"]
     assert "(sender, recipient)" in by_name["PrivateDMs"]["visibility"]
+
+
+async def test_s6a_audit_p0_regressions() -> None:
+    # 1. inf/nan rejected on OrderItem & OrderProposal
+    with pytest.raises(ValueError):
+        kit.OrderItem(id="x", item_name="x", quantity=1, unit_price=float("inf"))
+    with pytest.raises(ValueError):
+        kit.OrderProposal(id="p", total_price=float("nan"), items=[
+            {"id": "x", "item_name": "x", "quantity": 1, "unit_price": 1}])
+    # 2. Marketplace.from_state deep-copies proposals so sibling branches never alias
+    l0 = kit.AtomicLedger({"buyer": 50, "seller": 0})
+    m0 = kit.Marketplace(l0)
+    p = m0.propose("buyer", "seller", [{"id": "t", "item_name": "tea", "quantity": 1,
+                                        "unit_price": 10}])
+    snap = m0.to_state()
+    l1, l2 = kit.AtomicLedger.from_state(l0.to_state()), kit.AtomicLedger.from_state(l0.to_state())
+    m1, m2 = kit.Marketplace.from_state(snap, l1), kit.Marketplace.from_state(snap, l2)
+    m1.accept(p.id, idempotency_key="k1")
+    m2.accept(p.id, idempotency_key="k2")
+    assert l1.balances["seller"] == 10 and l2.balances["seller"] == 10
+    # 3. propose rejects typos, precision drift, and survives edited proposal deletion
+    with pytest.raises(TypeError):
+        m0.propose("buyer", "seller", [{"id": "t", "item_name": "tea", "quantity": 1,
+                                        "unit_price": 10}], special_instruction="typo")  # type: ignore[call-arg]
+    with pytest.raises(kit.KitError):
+        m0.propose("buyer", "seller", [{"id": "t", "item_name": "tea", "quantity": 1,
+                                        "unit_price": 10}], total_price="10000000000.123456")  # type: ignore[arg-type]
+    # 4. AtomicLedger total < 1e12, orphaned escrow rejected, huge int is KitError
+    with pytest.raises(kit.KitError):
+        kit.AtomicLedger({"a": 999_999_999_999, "b": 1})
+    with pytest.raises(kit.KitError):
+        kit.AtomicLedger({"a": 10**5000})
+    with pytest.raises(kit.KitError):
+        kit.AtomicLedger.from_state({"balances": {"a": 10}, "escrows": {"e": ["ghost", 5]},
+                                     "refs": {}})
+    # 5. SendDM -> send_dm, TickState extra="forbid", bad schedule & instance free_text bypass
+    class SendDM(kit.Action):
+        text: str
+
+    class BadSched(kit.TickKit):
+        schedule, actions = "Sequential", (SendDM,)
+        def seats(self, params: dict[str, Any]) -> tuple[SeatSpec, ...]:
+            return (SeatSpec("a", "p"), SeatSpec("b", "p"))
+        def step(self, state: Any, actions: Any, rng: Any, emit: Any) -> Any:
+            return None
+
+    assert [s.name for s in BadSched().action_specs("a")] == ["send_dm"]
+    with pytest.raises(ValueError):
+        kit.TickState.model_validate({"tick": 0, "typo": 1})
+    out = await run_trial(BadSched(), _trial(("a", "b")), dict.fromkeys(("a", "b"), random_seat))
+    assert (out.status, out.fault) == ("error", "env") and "schedule" in out.reason
