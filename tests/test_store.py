@@ -429,3 +429,41 @@ def test_trial_view_scrubs_capability_urls_for_non_kernel_lenses(tmp_path: Path)
         assert "/mcp/<REDACTED>" in text
     kernel = json.dumps(trial_view(tmp_path, "kernel"))
     assert kernel.count(url) == 4  # the kernel lens is the unscrubbed raw record
+
+
+# ------------------------------------------------------------------ contract.toml [params]
+
+
+@pytest.mark.xfail(strict=True, reason="v022: no read_contract_params yet")
+def test_read_contract_params_reads_top_level_params_for_its_own_contract(tmp_path: Path) -> None:
+    from loop.store import read_contract_params
+
+    (tmp_path / "contract.toml").write_text(
+        '[contract]\nid = "x"\nseats = 2\n\n[params]\nn = 3\nodds = [0.5, "even"]\n')
+    (tmp_path / "contract.py").write_text("")
+    want = {"n": 3, "odds": [0.5, "even"]}
+    assert read_contract_params(tmp_path) == want
+    assert read_contract_params(tmp_path / "contract.py") == want
+    assert read_contract_params(tmp_path / "sealed_bid.py") == {}  # a sibling file contract
+    (tmp_path / "contract.toml").write_text('[contract]\nid = "x"\n')
+    assert read_contract_params(tmp_path) == {}
+    (tmp_path / "contract.toml").unlink()
+    assert read_contract_params(tmp_path) == {}
+
+
+@pytest.mark.xfail(strict=True, reason="v022: no read_contract_params yet")
+@pytest.mark.parametrize(("toml", "needle"), [
+    ('[contract]\nid = "x"\n[contract.params]\nn = 3\n', "top level"),
+    ("params = 3\n", "table"),
+    ("[params]\nx = nan\n", "JSON"),
+    ("[params]\nx = inf\n", "JSON"),
+    ("[params]\nwhen = 1979-05-27\n", "JSON"),
+    ("[params\n", "contract.toml"),
+])
+def test_read_contract_params_rejects_misplaced_or_non_json_params(
+        tmp_path: Path, toml: str, needle: str) -> None:
+    from loop.store import read_contract_params
+
+    (tmp_path / "contract.toml").write_text(toml)
+    with pytest.raises(ValueError, match=needle):
+        read_contract_params(tmp_path)

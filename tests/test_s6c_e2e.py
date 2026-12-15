@@ -622,6 +622,83 @@ def test_suite_toml_without_a_contract_list_fails_cleanly(tmp_path: Path, text: 
     assert not (tmp_path / "runs").exists()
 
 
+_BLANK = pytest.mark.xfail(strict=True, reason="v022: blank suite entries run the suite dir")
+
+
+@pytest.mark.parametrize("entries", ['["picks", 3]', '["picks", {a = 1}]',
+                                     pytest.param('[""]', marks=_BLANK),
+                                     pytest.param('["picks", "  "]', marks=_BLANK)])
+def test_suite_toml_with_a_non_string_or_blank_entry_fails_cleanly(
+        tmp_path: Path, entries: str) -> None:
+    _picks_dir(tmp_path)
+    (tmp_path / "suite.toml").write_text(f"contracts = {entries}\n")
+    _clean_failure(_loop(tmp_path, "run", "suite.toml", *RANDOM), "contracts = [")
+    assert not (tmp_path / "runs").exists()
+
+
+# ------------------------------------------------------------------ contract.toml [params]
+
+PARAMS_PY = '''
+from loop.core import Outcome, SeatSpec
+from loop.kit import Action, TickKit
+
+
+class Pick(Action):
+    """Pick a number from 0 to 9."""
+    number: int
+
+
+class Paramed(TickKit):
+    name, actions = "paramed", (Pick,)
+
+    def seats(self, params):
+        return tuple(SeatSpec(f"s{i}", "player") for i in range(params.get("n", 2)))
+
+    def setup(self, ctx):
+        self.bonus = ctx.trial.params.get("bonus", 0)
+        return self.State()
+
+    def step(self, state, actions, rng, emit):
+        result = {"bonus": self.bonus, "acted": len(actions)}
+        return Outcome("completed", None, result) if state.tick == 1 else None
+'''
+
+
+def _paramed_dir(parent: Path, params: str) -> Path:
+    contract = parent / "paramed"
+    contract.mkdir(exist_ok=True)
+    (contract / "contract.py").write_text(PARAMS_PY)
+    (contract / "contract.toml").write_text(f'[contract]\nid = "paramed"\nseats = 2\n\n{params}')
+    return contract
+
+
+@pytest.mark.xfail(strict=True, reason="v022: contract.toml [params] are ignored")
+def test_contract_toml_params_reach_seats_and_trial_params_but_never_override_a_resume(
+        tmp_path: Path) -> None:
+    contract = _paramed_dir(tmp_path, "[params]\nn = 3\nbonus = 7\n")
+    plan = json.loads(_ok(tmp_path, "run", "paramed", "-s", "3@policy:random",
+                          "--plan-only").stdout)
+    assert plan["trials"][0]["params"] == {"n": 3, "bonus": 7}
+    assert [s for s, _ in plan["trials"][0]["seats"]] == ["s0", "s1", "s2"]
+    _ok(tmp_path, "run", "paramed", "-s", "3@policy:random", "--quiet")
+    (job,) = _jobs(tmp_path)
+    assert _result(job / "trial-000")["metrics"] == {"bonus": 7, "acted": 3}
+
+    _ok(tmp_path, "run", "paramed", "-s", "3@policy:random", "--stop-at", "tick=1", "--quiet")
+    paused = _jobs(tmp_path)[-1] / "trial-000"
+    assert json.loads((paused / "state.json").read_text())["params"] == {"n": 3, "bonus": 7}
+    (contract / "contract.toml").write_text("[params]\nn = 2\nbonus = 99\n")  # edited later
+    _ok(tmp_path, "run", "paramed", "-s", "3@policy:random", "--from", str(paused), "--quiet")
+    assert _result(_jobs(tmp_path)[-1] / "trial-000")["metrics"] == {"bonus": 7, "acted": 3}
+
+
+@pytest.mark.xfail(strict=True, reason="v022: contract.toml [params] are ignored")
+def test_misplaced_contract_params_fail_cleanly(tmp_path: Path) -> None:
+    _paramed_dir(tmp_path, "[contract.params]\nn = 3\n")
+    _clean_failure(_loop(tmp_path, "run", "paramed", *RANDOM), "top level", "[params]")
+    assert not (tmp_path / "runs").exists()
+
+
 def test_run_rejects_a_directory_without_a_contract(tmp_path: Path) -> None:
     (tmp_path / "empty").mkdir()
     _clean_failure(_loop(tmp_path, "run", "empty", *RANDOM), "contract.py")
