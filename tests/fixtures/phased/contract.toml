@@ -1,0 +1,10 @@
+[contract]
+id = "phased"
+version = "0.1.0"
+seats = 2
+
+[params]
+ticks = 6
+rate = 1.5
+label = "x"
+flag = true

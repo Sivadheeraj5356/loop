@@ -659,6 +659,13 @@ class Counter(kit.TickKit):
 RANDOM = dict.fromkeys(SEATS, random_seat)
 
 
+async def _steady(seat_id: str, port: Any, _rng: random.Random) -> None:
+    await random_seat(seat_id, port, random.Random(0))  # same draws however the run was resumed
+
+
+STEADY = dict.fromkeys(SEATS, _steady)  # a resumed random seat is re-salted: compare with these
+
+
 async def test_simultaneous_contract_runs_end_to_end_with_random_seats() -> None:
     env, events = Auction(), []
     outcome = await run_trial(env, _trial(), RANDOM, events.append)
@@ -774,9 +781,9 @@ async def test_hand_edited_state_diverges_on_resume() -> None:
     snapshot = states[0]
     edited = json.loads(json.dumps(snapshot))
     edited["state"]["scores"]["a"] += 1000
-    plain = await run_trial(Auction(), _trial(), RANDOM, initial_state=snapshot)
-    again = await run_trial(Auction(), _trial(), RANDOM, initial_state=snapshot)
-    forked = await run_trial(Auction(), _trial(), RANDOM, initial_state=edited)
+    plain = await run_trial(Auction(), _trial(), STEADY, initial_state=snapshot)
+    again = await run_trial(Auction(), _trial(), STEADY, initial_state=snapshot)
+    forked = await run_trial(Auction(), _trial(), STEADY, initial_state=edited)
     assert plain.metrics == again.metrics  # resume is deterministic
     assert forked.metrics["scores"]["a"] == plain.metrics["scores"]["a"] + 1000
     assert forked.metrics["scores"]["b"] == plain.metrics["scores"]["b"]
@@ -839,7 +846,7 @@ async def test_helpers_on_the_contract_survive_pause_and_resume() -> None:
     assert set(snapshot["helpers"]["ledger"]["refs"]) == {"tick-0", "tick-1", "tick-2"}
 
     resumed_env = contract()
-    resumed = await run_trial(resumed_env, _trial(), RANDOM, initial_state=snapshot)
+    resumed = await run_trial(resumed_env, _trial(), STEADY, initial_state=snapshot)
     assert resumed.status == "completed" and sum(resumed.metrics["balances"].values()) == 60
     assert resumed_env.market.ledger is resumed_env.ledger  # shared references survive
     assert len(resumed_env.board.posts) == 6 and resumed_env.board.posts[:3] == snapshot[
@@ -848,7 +855,7 @@ async def test_helpers_on_the_contract_survive_pause_and_resume() -> None:
 
     rich = json.loads(json.dumps(snapshot))
     rich["helpers"]["ledger"]["balances"]["a"] += 500
-    forked = await run_trial(contract(), _trial(), RANDOM, initial_state=rich)
+    forked = await run_trial(contract(), _trial(), STEADY, initial_state=rich)
     assert forked.metrics["balances"]["a"] == resumed.metrics["balances"]["a"] + 500
 
 

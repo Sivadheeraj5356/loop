@@ -63,10 +63,10 @@ class AtomicLedger:
         self.balances = {seat: _amount(v, zero_ok=True) for seat, v in balances.items()}
         self.escrows: dict[str, tuple[str, Decimal]] = {}  # escrow_id -> (payer, amount)
         self.refs: dict[str, tuple[str, str, Decimal]] = {}  # ref -> the transfer it paid for
-        self.initial_total = self.total()
         self._check_total()
 
-    def _check_total(self) -> None:
+    def _check_total(self) -> None:  # also (re)sets the invariant the ledger must keep
+        self.initial_total = self.total()
         if self.initial_total >= _LIMIT:
             raise KitError("ledger total must be below 1e12 credits (do not pre-scale to integers)")
 
@@ -120,7 +120,6 @@ class AtomicLedger:
         if any(s not in ledger.balances for s, _ in ledger.escrows.values()):
             raise KitError("escrow payer must exist in balances")
         ledger.refs = {k: (s, d, _amount(v)) for k, (s, d, v) in state["refs"].items()}
-        ledger.initial_total = ledger.total()
         ledger._check_total()
         return ledger
 
@@ -294,8 +293,7 @@ class Marketplace:
                 _amount(line.unit_price, zero_ok=True)
             exact = _amount(sum(Decimal(str(i.unit_price)) * i.quantity for i in lines)
                             if total_price is None else total_price)
-            shown = float(exact)
-            if _amount(shown) != exact:
+            if _amount(shown := float(exact)) != exact:
                 raise KitError(f"total_price {exact} is not exact as a JSON float")
             pid = f"p{max((int(k[1:]) for k in self.proposals if k[1:].isdigit()), default=0) + 1}"
             proposal = OrderProposal(
@@ -354,8 +352,9 @@ class TickState(BaseModel):
 class TickKit:
     """Tick-scheduled multi-agent contract base: JSON snapshots, pause at `ctx.boundary("tick", n)`.
     `SeatSpec.role` is PUBLIC: deal secret roles/clues via vis=(seat,), kernel-only audits via
-    vis="kernel". `--from` resume: setup(ctx) runs, saved State & helpers restore, then opening()
-    re-runs into a fresh log (re-emit state, never deal). Visibility: `tick` events are public.
+    vis="kernel". Override `phase_actions(state, seat)` to offer a seat only this phase's tools.
+    `--from` resume: setup(ctx) runs, saved State & helpers restore, then opening() re-runs into
+    a fresh log (re-emit state, never deal). Visibility: `tick` events are public.
 
         from loop.core import Outcome, SeatSpec
         from loop.kit import Action, AtomicLedger, TickKit, TickState
@@ -407,8 +406,12 @@ class TickKit:
             tools[name] = (ActionSpec(name, schema.get("description", name), schema), model)
         return tools
 
+    def phase_actions(self, state: TickState, seat_id: str) -> Sequence[type[BaseModel]]:
+        return self.actions  # override: the tools legal for `seat_id` in this state
+
     def action_specs(self, seat_id: str) -> tuple[ActionSpec, ...]:
-        return tuple(spec for spec, _ in self._tools.values())  # frozen, whoever's turn it is
+        live = self.phase_actions(self.state, seat_id) if hasattr(self, "state") else self.actions
+        return tuple(spec for spec, model in self._tools.values() if model in live)
 
     def awaiting(self, seat_id: str) -> bool:
         return seat_id in self._due and seat_id not in self._acted
@@ -440,6 +443,8 @@ class TickKit:
 
     async def act(self, seat_id: str, action_id: str, name: str,
                   payload: dict[str, Any]) -> ActionAck:
+        if name not in (spec.name for spec in self.action_specs(seat_id)):
+            return ActionAck("rejected", "unknown_action", name)
         try:
             action = self._tools[name][1].model_validate(payload)
         except ValidationError as exc:
@@ -459,7 +464,8 @@ class TickKit:
             active = list(self.active(self.state))
             turn = active[tick % len(active):][:1] if active else []
             self._acted, self._ready = {}, asyncio.Event()
-            self._due = turn if self.schedule == Sequential else active
+            due = turn if self.schedule == Sequential else active
+            self._due = [s for s in due if self.action_specs(s)]  # no tool: never awaited
             ctx.emit("tick", {"tick": tick, "awaiting": list(self._due)})
             if self._due:
                 await self._ready.wait()
@@ -489,7 +495,8 @@ def kit_catalog() -> list[dict[str, Any]]:
             options = {k: getattr(v := getattr(cls, k), "__name__", repr(v))
                        for k in ("schedule", "actions", "State", "free_text")}
             actions = {"seats": "(self, params: dict[str, Any]) -> tuple[SeatSpec, ...]",
-                       **{k: actions[k] for k in ("setup", "opening", "active", "legal", "step")}}
+                       **{k: actions[k] for k in ("setup", "opening", "active", "phase_actions",
+                                                  "legal", "step")}}
         catalog.append({
             "name": cls.__name__, "summary": summary, "options": options, "actions": actions,
             "visibility": visibility, "snippet": f"{inspect.cleandoc(snippet)}\n"})

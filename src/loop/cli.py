@@ -16,6 +16,7 @@ import sys
 import textwrap
 import tomllib
 from datetime import UTC, datetime
+from inspect import getsource
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -38,6 +39,14 @@ TEMPLATES = {"figgie": (4, "# seats = 4  # 4 or 5\n# rounds = 1\n# ticks = 20"),
 SCAFFOLD_TOML = ('# loop terminology: multi-agent games are "contracts" (never "sims").\n'
                  '[contract]\nid = "{name}"\nversion = "0.1.0"\nseats = {seats}\n'
                  '# [params]\n{params}\n')
+
+PY_SEAT = """py=<mod>:<fn>: a Python seat, `-s py=myseats:play` (cwd is on sys.path). `play` is an
+async callable; loop.core.random_seat is the reference. Whenever obs.action_token is set the seat
+owes a move; ack.status is accepted|rejected (ack.code, ack.reason); stop at obs.status "ended".
+    from __future__ import annotations
+    import asyncio
+    from loop.core import OBSERVE_SEC, random_payload
+"""
 
 app = typer.Typer(add_completion=False, no_args_is_help=True,
                   help="Run multi-agent contracts (executable games/mechanisms, not simulations).")
@@ -112,17 +121,51 @@ def _bind_seats(seat_ids: list[str], flags: list[str]) -> tuple[tuple[str, str],
     return tuple(zip(seat_ids, agents, strict=True))
 
 
-def _parse_limits(pairs: list[str]) -> dict[str, Any]:
+def _say(text: str) -> None:
+    """Print to stdout; a closed pipe (`| head`) mutes output but never fails a trial."""
+    try:
+        typer.echo(text)
+    except BrokenPipeError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+
+
+def _parse_sets(pairs: list[str]) -> tuple[dict[str, Any], dict[str, str]]:
+    """`--set k=v` (or old `--limit`): a run limit for LIMITS keys, else a contract param."""
     limits: dict[str, Any] = {}
+    sets: dict[str, str] = {}
     for pair in pairs:
-        key, _, value = pair.partition("=")
+        key, sep, value = pair.partition("=")
+        if key not in LIMITS and sep and key:
+            sets[key] = value
+            continue
         try:
             limits[key] = v = LIMITS[key](value)
             if not 0 < v < float("inf"):  # finite and positive; False for nan
                 raise ValueError(value)  # a clock must be a positive, finite number
         except (KeyError, ValueError) as exc:
-            raise _fail(f"bad --limit {pair!r}; expected one of {sorted(LIMITS)} as k=v") from exc
-    return limits
+            raise _fail(f"bad --limit/--set {pair!r}; expected k=v (limits {sorted(LIMITS)}"
+                        " take a positive number)") from exc
+    return limits, sets
+
+
+def _apply_sets(params: dict[str, Any], sets: dict[str, str]) -> dict[str, Any]:
+    """Override declared `[params]`: the key must exist, the value keeps the baseline's type."""
+    if sets and (clash := LIMITS.keys() & params.keys()):
+        raise ValueError(f"[params] {sorted(clash)} shadow run limits; rename them to use --set")
+    for key, raw in sets.items():
+        if key not in params:
+            hint = f"known: {sorted(params)}" if params else "declare it in [params] first"
+            raise ValueError(f"unknown --set param {key!r}; {hint}")
+        base = params[key]
+        try:
+            new = raw if isinstance(base, str) else json.loads(raw)
+            json.dumps(new, allow_nan=False)
+        except ValueError as exc:
+            raise ValueError(f"--set {key}: {raw!r} is not valid JSON: {exc}") from exc
+        if type(new) is not type(base) and not (type(base) is float and type(new) is int):
+            raise ValueError(f"--set {key}: expected {type(base).__name__}, got {raw!r}")
+        params[key] = float(new) if type(base) is float else new
+    return params
 
 
 async def _readline() -> str:
@@ -218,13 +261,17 @@ def _swap_pairs(trials: list[Trial], swap: str) -> list[Trial]:
 
 
 def _plan_trials(env_cls: type, path: Path, seat_flags: list[str], n: int, seed: int | None,
-                 from_state: Path | None, swap: str | None) -> tuple[str, list[Trial], Any]:
+                 from_state: Path | None, swap: str | None,
+                 sets: dict[str, str]) -> tuple[str, list[Trial], Any]:
     name = getattr(env_cls, "name", env_cls.__name__)
     try:  # a fresh run takes contract.toml [params]; a resumed one keeps its state.json params
         saved = None if from_state is None else store.read_state(from_state)
         if saved is not None and saved["contract"] != name:
             raise ValueError(f"state contract {saved['contract']!r} does not match {name!r}")
-        params = store.read_contract_params(path) if saved is None else saved["params"]
+        if sets and saved is not None:
+            raise ValueError("--set params conflict with --from: a resumed trial keeps its params")
+        params = _apply_sets(store.read_contract_params(path), sets) if saved is None \
+            else saved["params"]
         seats = _bind_seats([s.seat_id for s in env_cls().seats(params)], seat_flags)
     except ValueError as exc:
         raise _fail(str(exc)) from exc
@@ -255,7 +302,7 @@ async def _run_one(env_cls: type, trial: Trial, trial_dir: Path, opts: RunOpts,
             def sink(e: Event) -> None:
                 writer.append(e)
                 if live and e.vis == "public":  # the live stream is public-lens only
-                    typer.echo(f"[{trial.trial_id}] {e.kind} {json.dumps(e.data, sort_keys=True)}")
+                    _say(f"[{trial.trial_id}] {e.kind} {json.dumps(e.data, sort_keys=True)}")
             def on_pause(state: dict[str, Any]) -> None:
                 store.write_state(directory, contract=trial.contract, params=trial.params,
                                   seed=trial.seed, env_state=state, boundary=boundary)
@@ -311,7 +358,7 @@ def _run_contract(path: Path, opts: RunOpts, *plan: Any) -> list[Outcome]:
               "contract": {"name": name, "path": str(path)}, "n_concurrent": opts.n_concurrent,
               "cloud": opts.cloud, "trials": [dataclasses.asdict(t) for t in trials]}
     if opts.plan_only:
-        typer.echo(json.dumps(config, indent=2))
+        _say(json.dumps(config, indent=2))
         return []
     humans = sum(a == "human" for _, a in trials[0].seats)  # each needs this one terminal
     if humans and (opts.cloud or humans * min(opts.n_concurrent, len(trials)) > 1):
@@ -332,11 +379,11 @@ def _run_contract(path: Path, opts: RunOpts, *plan: Any) -> list[Outcome]:
     if not opts.quiet:
         for trial, o in zip(trials, outcomes, strict=True):
             fault = f" fault={o.fault}" if o.fault else ""
-            typer.echo(f"{trial.trial_id}: {o.status}{fault} {o.public()['reason']}".rstrip())
+            _say(f"{trial.trial_id}: {o.status}{fault} {o.public()['reason']}".rstrip())
         lens = "kernel" if any(o.status == "error" for o in outcomes) else "public"
-        typer.echo(f"Next: loop inspect {job_dir.name} --lens {lens}")
+        _say(f"Next: loop inspect {job_dir.name} --lens {lens}")
         if any(o.fault == "infra" for o in outcomes):
-            typer.echo(f"Log:  {job_dir}/job.log")
+            _say(f"Log:  {job_dir}/job.log")
     return outcomes
 
 
@@ -359,7 +406,7 @@ def _purge_siblings(contract: Path, old_path: list[str], before: set[str]) -> No
 def run(
     path: Annotated[Path | None, typer.Argument(help="Contract file/dir or suite.toml.")] = None,
     seat: Annotated[list[str] | None, Opt("--seat", "-s", help=(
-        r"[N@]AGENT, in seat order: policy:random | human | py=<mod>:<fn> | exec:<cmd> | "
+        r"[N@]AGENT: policy:random | human | py=<mod>:<fn> (see `loop kit`) | exec:<cmd> | "
         r"harbor:<agent>\[@<env>][=<model>] | anthropic/<m> | openai/<m> | litellm/<m>."))] = None,
     n: Annotated[int, Opt("-n", min=1, help="Number of trials.")] = 1,
     n_concurrent: Annotated[int, Opt(min=1, help="Trials run at once.")] = 1,
@@ -368,7 +415,10 @@ def run(
     swap: Annotated[str | None, Opt(help="a,b: pair each trial with a seat-swapped twin.")] = None,
     stop_at: Annotated[str | None, Opt(help="Pause at label=value and write state.json.")] = None,
     from_state: Annotated[Path | None, Opt("--from", help="Resume a trial dir/state.json.")] = None,
-    limit: Annotated[list[str] | None, Opt(help=f"k=v; keys: {', '.join(LIMITS)}.")] = None,
+    set_: Annotated[list[str] | None, Opt("--set", help=(
+        f"k=v, repeatable: a limit ({', '.join(LIMITS)}) or a contract.toml [params] override "
+        "(not with --from)."))] = None,
+    limit: Annotated[list[str] | None, Opt(hidden=True)] = None,  # old spelling of --set
     unsafe_host_seats: Annotated[bool, Opt("--unsafe-host-seats", help="Unsandboxed exec")] = False,
     quiet: Annotated[bool, Opt("--quiet", help="No live event stream or summary.")] = False,
     plan_only: Annotated[bool, Opt("--plan-only", help="Print the plan; run nothing.")] = False,
@@ -382,13 +432,14 @@ def run(
         raise _fail("loop run needs a contract PATH and at least one -s [N@]AGENT")
     if cloud not in (None, "daytona", "aws", "modal"):
         raise _fail(f"unknown --cloud {cloud!r}; expected daytona | aws | modal")
-    opts = RunOpts(_parse_limits(limit or []), _parse_stop_at(stop_at), unsafe_host_seats,
-                   quiet, n_concurrent, cloud, plan_only)
+    limits, sets = _parse_sets([*(set_ or []), *(limit or [])])
+    opts = RunOpts(limits, _parse_stop_at(stop_at), unsafe_host_seats, quiet, n_concurrent,
+                   cloud, plan_only)
     outcomes: list[Outcome] = []
     for contract in _contracts(path):
         saved = sys.path[:], set(sys.modules)
         try:
-            outcomes += _run_contract(contract, opts, seat, n, seed, from_state, swap)
+            outcomes += _run_contract(contract, opts, seat, n, seed, from_state, swap, sets)
         finally:
             _purge_siblings(contract, *saved)
     if any(o.status == "error" for o in outcomes):
@@ -450,6 +501,7 @@ def kit(as_json: AsJson = False) -> None:
         rows = [f"{e['name']}: {e['summary']}\n  visibility: {e['visibility']}",
                 *(f"  {t[:-1]} {k}: {v}" for t in ("options", "actions") for k, v in e[t].items())]
         typer.echo("\n".join(rows) + "\n" + textwrap.indent(e["snippet"], "    "))
+    typer.echo(PY_SEAT + textwrap.indent(getsource(random_seat), "    "))
 
 
 def _load_template(kind: str) -> str:

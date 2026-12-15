@@ -343,7 +343,8 @@ def random_payload(schema: dict[str, Any], rng: random.Random,
 
 
 async def random_seat(seat_id: str, port: ActionPort, rng: random.Random) -> None:
-    """`policy:random`: whenever the seat owes a decision, take a uniformly sampled action."""
+    """`policy:random`: whenever the seat owes a decision, take a uniformly sampled action.
+    The `py=<mod>:<fn>` seat contract: `observe` until `obs.status == "ended"`, `act` on a token."""
     cursor = 0
     while True:
         obs = await port.observe(seat_id, cursor, OBSERVE_SEC)
@@ -613,8 +614,10 @@ async def _play(port: MediatedPort, runners: dict[str, SeatRunner], trial_timeou
             raise TypeError(f"{type(port.env).__name__} does not implement restore_state()")
         restore(initial_state)
     await port.env.start(port.ctx)  # seats start only once the contract has dealt
-    tasks = {s: asyncio.ensure_future(runners[s](
-        s, seat_port(port, s), make_rng(trial.seed, trial.branch, "seat", s))) for s in port.specs}
+    salt = "" if initial_state is None else "@" + hashlib.sha256(  # a resume must not replay draws
+        json.dumps(initial_state, sort_keys=True).encode()).hexdigest()[:8]
+    tasks = {s: asyncio.ensure_future(runners[s](s, seat_port(port, s), make_rng(
+        trial.seed, trial.branch, "seat", s + salt))) for s in port.specs}
     try:
         outcome = await _referee(port, tasks, trial_timeout_sec, connect_timeout_sec)
         port.end()

@@ -34,7 +34,7 @@ BAZAAR = ROOT / "examples" / "bazaar.py"
 LOOP = Path(sys.executable).parent / "loop"
 RANDOM = ("-s", "2@policy:random")
 VISIBLE_RUN_OPTIONS = ["seat", "n", "n_concurrent", "cloud", "seed", "swap", "stop_at",
-                       "from_state", "limit", "unsafe_host_seats", "quiet", "plan_only"]
+                       "from_state", "set_", "unsafe_host_seats", "quiet", "plan_only"]
 
 # A directory contract whose `contract.py` needs a sibling module (as cloud bundles ship it).
 RULES_PY = "ROUNDS = 2\nSEATS = ('north', 'south')\n"
@@ -172,7 +172,7 @@ def test_exactly_seven_commands_and_twelve_visible_run_options() -> None:
     options = [p for p in commands["run"].params
                if p.param_type_name == "option" and p.name != "help"]
     assert [p.name for p in options if not p.hidden] == VISIBLE_RUN_OPTIONS
-    assert sorted(p.name for p in options if p.hidden) == ["out", "single_trial"]
+    assert sorted(p.name for p in options if p.hidden) == ["limit", "out", "single_trial"]
 
 
 def test_run_help_hides_the_worker_flags(tmp_path: Path) -> None:
