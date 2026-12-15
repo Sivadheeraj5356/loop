@@ -189,6 +189,14 @@ class PrivateDMs:
         return emit("dm", {"from": sender, "to": recipient, "text": text},
                     vis=(sender, recipient), seat=sender)
 
+    def to_state(self) -> dict[str, Any]:
+        topo = self.topology
+        return {"topology": None if topo is None else {k: sorted(v) for k, v in topo.items()}}
+
+    @classmethod
+    def from_state(cls, state: dict[str, Any]) -> PrivateDMs:
+        return cls(state["topology"])
+
 
 # Vendored BY COPY from microsoft/multi-agent-marketplace @ 9a651c7 (messaging.py, lexical_algo.py;
 # search re-implemented in-memory). SPDX-License-Identifier: MIT; see THIRD_PARTY_NOTICES.

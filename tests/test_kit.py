@@ -511,6 +511,24 @@ def test_private_dms_topology_blocks_disallowed_edges() -> None:
         one_way.send(port.emit, "b", "a", "no")
 
 
+def test_private_dms_state_roundtrips_topology_through_json() -> None:
+    import json
+
+    for topology in (None, {"a": ["b"], "b": {"c", "a"}, "c": []}):
+        dms = kit.PrivateDMs(topology)
+        state = json.loads(json.dumps(dms.to_state(), allow_nan=False))
+        back = kit.PrivateDMs.from_state(state)
+        assert back.to_state() == dms.to_state()
+        port = _port()
+        if topology is None:
+            back.send(port.emit, "a", "b", "ok")
+            continue
+        back.send(port.emit, "b", "c", "ok")  # allowed edge survives the round trip
+        for pair in (("a", "c"), ("c", "a")):  # a disallowed edge stays disallowed
+            with pytest.raises(kit.KitError):
+                back.send(port.emit, *pair, "no")
+
+
 # --------------------------------------------------------------------------- PublicBoard
 
 

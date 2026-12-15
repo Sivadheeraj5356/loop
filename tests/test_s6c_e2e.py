@@ -862,3 +862,48 @@ def test_human_seat_exits_promptly_on_timeout_with_open_stdin_and_ignores_blank_
     assert ok.returncode == 0, ok.stderr
     job2 = _jobs(tmp_path)[-1]
     assert _result(job2 / "trial-000")["status"] == "completed"
+
+
+# ------------------------------------------------------------------ v0.2.5 hardening
+
+
+@pytest.mark.parametrize("limit", ["trial_timeout_sec=nan", "trial_timeout_sec=inf",
+                                   "connect_timeout_sec=-1", "trial_timeout_sec=0",
+                                   "max_turns=0"])
+def test_limit_values_must_be_finite_and_positive(tmp_path: Path, limit: str) -> None:
+    proc = _loop(tmp_path, "run", str(SEALED_BID), *RANDOM, "--limit", limit)
+    _clean_failure(proc, "bad --limit")
+    assert not _jobs(tmp_path)
+
+
+def test_a_valid_limit_still_runs(tmp_path: Path) -> None:
+    _ok(tmp_path, "run", str(SEALED_BID), *RANDOM, "--limit", "trial_timeout_sec=30", "--quiet")
+
+
+def test_two_human_seats_cannot_share_one_terminal(tmp_path: Path) -> None:
+    proc = _loop(tmp_path, "run", str(SEALED_BID), "-s", "2@human")
+    _clean_failure(proc, "human")
+    assert not _jobs(tmp_path)
+
+
+def test_concurrent_trials_with_a_human_seat_are_refused(tmp_path: Path) -> None:
+    proc = _loop(tmp_path, "run", str(SEALED_BID), "-s", "1@human", "-s", "1@policy:random",
+                 "-n", "2", "--n-concurrent", "2")
+    _clean_failure(proc, "human")
+    assert not _jobs(tmp_path)
+
+
+def test_single_trial_refuses_a_nonempty_out_dir_and_leaves_it_untouched(tmp_path: Path) -> None:
+    from loop.cloud import SPEC_FILE, package_bundle
+    from loop.core import Trial
+
+    seats = (("seat_0", "policy:random"), ("seat_1", "policy:random"))
+    bundle = package_bundle(SEALED_BID, Trial("t", "sealed_bid", {}, 1, "main", seats), {})
+    sandbox = _unpack(bundle["archive"], tmp_path / "sandbox")
+    out = sandbox / "mine"
+    out.mkdir()
+    (out / "notes.txt").write_text("keep me")
+    proc = _loop(sandbox, "run", "--single-trial", SPEC_FILE, "--out", "mine")
+    _clean_failure(proc, "refusing", "mine")
+    assert [p.name for p in out.iterdir()] == ["notes.txt"]
+    assert (out / "notes.txt").read_text() == "keep me"

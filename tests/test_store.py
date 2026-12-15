@@ -265,7 +265,7 @@ def test_kill_9_before_seal_leaves_events_but_zero_result_json(tmp_path: Path) -
 
 
 async def test_run_with_retry_logs_wipes_and_reruns_cleanly(tmp_path: Path) -> None:
-    from loop.core import Outcome
+    from loop.core import InfraError, Outcome
     from loop.store import run_with_retry
 
     job_dir = tmp_path / "job"
@@ -279,7 +279,7 @@ async def test_run_with_retry_logs_wipes_and_reruns_cleanly(tmp_path: Path) -> N
         seen.append(sorted(p.name for p in d.iterdir()))
         (d / "events.jsonl").write_text('{"partial": true}\n')
         if len(seen) == 1:
-            raise ConnectionResetError("docker daemon went away")
+            raise InfraError("docker daemon went away")
         return Outcome("completed", metrics={"attempt": len(seen)})
 
     out = await run_with_retry(attempt, trial_dir, max_attempts=2)
@@ -467,3 +467,85 @@ def test_read_contract_params_rejects_misplaced_or_non_json_params(
     with pytest.raises(ValueError, match=needle):
         read_contract_params(tmp_path)
     assert ".." not in job_slug("a/../b") and len(job_slug("x" * 300)) <= 80
+
+
+# ------------------------------------------------------------------- v0.2.5 hardening
+
+
+async def test_run_with_retry_never_wipes_or_retries_a_non_infra_exception(tmp_path: Path) -> None:
+    from loop.store import run_with_retry
+
+    trial_dir, calls = tmp_path / "out", []
+    trial_dir.mkdir()
+    (trial_dir / "precious.txt").write_text("user data")
+
+    async def attempt(d: Path) -> Any:
+        calls.append(1)
+        (d / "seats").mkdir()
+        (d / "seats").mkdir()  # FileExistsError: a bug, not an infra fault
+        raise AssertionError("unreachable")
+
+    out = await run_with_retry(attempt, trial_dir, max_attempts=3)
+    assert calls == [1] and (out.status, out.fault) == ("error", "env")
+    assert "FileExistsError" in out.reason
+    assert (trial_dir / "precious.txt").read_text() == "user data"
+
+
+async def test_run_with_retry_does_not_wipe_a_preexisting_nonempty_dir_on_infra(
+        tmp_path: Path) -> None:
+    from loop.core import Outcome
+    from loop.store import run_with_retry
+
+    trial_dir, calls = tmp_path / "out", []
+    trial_dir.mkdir()
+    (trial_dir / "precious.txt").write_text("user data")
+
+    async def attempt(d: Path) -> Any:
+        calls.append(1)
+        return Outcome("error", fault="infra", reason="sandbox lost")
+
+    out = await run_with_retry(attempt, trial_dir, max_attempts=3)
+    assert calls == [1] and out.fault == "infra"
+    assert (trial_dir / "precious.txt").read_text() == "user data"
+
+
+def test_event_writer_truncates_a_torn_write_so_the_next_line_stays_parseable(
+        tmp_path: Path) -> None:
+    from loop.core import Event
+    from loop.store import EventWriter, read_events
+
+    path = tmp_path / "events.jsonl"
+    with EventWriter(path) as w:
+        w.append(Event(0, "a", {}))
+        real = w._file
+
+        class Torn:  # writes half of the line, then the disk fills up
+            def tell(self) -> int:
+                return real.tell()
+
+            def write(self, data: Any) -> int:
+                real.write(bytes(data[:5]))
+                raise OSError(28, "No space left on device")
+
+            def truncate(self, pos: int) -> None:
+                real.truncate(pos)
+
+            def close(self) -> None:
+                real.close()
+
+        w._file = Torn()  # type: ignore[assignment]
+        with pytest.raises(OSError):
+            w.append(Event(1, "b", {"x": 1}))
+        w._file = real
+        w.append(Event(1, "c", {}))
+    assert [e.kind for e in read_events(path)] == ["a", "c"]
+    assert len(path.read_text().splitlines()) == 2
+
+
+def test_log_line_scrubs_capability_urls(tmp_path: Path) -> None:
+    from loop.store import log_line
+
+    token = "0123456789abcdef" * 2
+    log_line(tmp_path, f"seat died at http://127.0.0.1:9/mcp/{token} badly")
+    text = (tmp_path / "job.log").read_text()
+    assert token not in text and "/mcp/<REDACTED>" in text

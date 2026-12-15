@@ -1382,3 +1382,110 @@ async def test_non_json_outcome_metrics_are_an_env_fault_not_infra(with_sink: bo
     if with_sink:
         assert [e.kind for e in events].count("trial.end") == 1
         assert events[-1].data["fault"] == "env"
+
+
+# ------------------------------------------------------------------- v0.2.5 hardening
+
+
+async def test_trial_clock_expires_even_when_events_fire_continuously() -> None:
+    from loop.core import run_trial
+
+    class Chatty(CounterEnv):
+        async def wait(self, ctx: Any) -> Any:
+            while True:  # an event every tick: the kernel is never idle
+                ctx.emit("tick", {})
+                await asyncio.sleep(0)
+
+    out = await asyncio.wait_for(
+        run_trial(Chatty(), _trial(), {"seat_0": _connect_and_hang, "seat_1": _connect_and_hang},
+                  trial_timeout_sec=0.2), timeout=5)
+    assert (out.status, out.fault) == ("void", "timeout")
+
+
+async def test_cancelled_seat_runner_is_an_agent_error_not_a_referee_crash() -> None:
+    from loop.core import run_trial
+
+    async def cancelled(seat_id: str, port: Any, rng: Any) -> None:
+        raise asyncio.CancelledError
+
+    out = await asyncio.wait_for(
+        run_trial(CounterEnv(wait_forever=True), _trial(),
+                  {"seat_0": cancelled, "seat_1": _connect_and_hang}), timeout=10)
+    assert (out.status, out.fault) == ("error", "agent")
+    assert "seat_0 runner cancelled" in out.reason
+
+
+_TUPLE_SCHEMA = {"type": "array", "prefixItems": [{"type": "integer", "minimum": 5, "maximum": 6},
+                                                  {"type": "string", "enum": ["a", "b"]}],
+                 "minItems": 2, "maxItems": 2}
+
+
+def test_prefix_items_are_checked_per_position() -> None:
+    from loop.core import schema_error
+
+    assert schema_error([5, "a"], _TUPLE_SCHEMA) is None
+    assert schema_error(["a", 5], _TUPLE_SCHEMA) is not None
+    assert schema_error([5, "z"], _TUPLE_SCHEMA) is not None
+    assert schema_error([5], _TUPLE_SCHEMA) is not None  # minItems still binds
+
+
+def test_prefix_items_extra_elements_follow_items() -> None:
+    from loop.core import schema_error
+
+    schema = {"type": "array", "prefixItems": [{"type": "integer"}], "items": {"type": "string"}}
+    assert schema_error([1, "x", "y"], schema) is None
+    assert schema_error([1, 2], schema) is not None
+
+
+class _Pair(BaseModel):
+    pair: tuple[int, str]
+    triple: tuple[float, float, float]
+
+
+@given(seed=st.integers(0, 10_000))
+@settings(max_examples=40, deadline=None)
+def test_pydantic_tuple_fields_sample_and_validate(seed: int) -> None:
+    from loop.core import random_payload, schema_error
+
+    schema = _Pair.model_json_schema()
+    payload = random_payload(schema, random.Random(seed))
+    assert schema_error(payload, schema) is None
+    _Pair.model_validate(payload)
+
+
+async def test_random_seat_backs_off_after_a_rejection() -> None:
+    from loop.core import ActionAck, ObsBatch, random_seat
+
+    sleeps: list[float] = []
+    real_sleep = asyncio.sleep
+
+    async def spy(delay: float) -> None:
+        sleeps.append(delay)
+        await real_sleep(0)
+
+    class Port:
+        calls = 0
+
+        async def observe(self, seat: str, cursor: int, timeout: float = 0.0) -> Any:
+            self.calls += 1
+            if self.calls > 2:
+                return ObsBatch("ended", cursor, None, [])
+            return ObsBatch("running", cursor, f"{seat}:1", [])
+
+        def action_specs(self, seat: str) -> tuple:
+            from loop.core import ActionSpec
+
+            return (ActionSpec("add", "", ADD_SCHEMA),)
+
+        async def act(self, seat: str, token: str, name: str, payload: dict) -> Any:
+            return ActionAck("rejected", "env_rule")
+
+    import loop.core as core
+
+    orig = core.asyncio.sleep
+    core.asyncio.sleep = spy  # type: ignore[assignment]
+    try:
+        await random_seat("seat_0", Port(), random.Random(1))  # type: ignore[arg-type]
+    finally:
+        core.asyncio.sleep = orig  # type: ignore[assignment]
+    assert 0.005 in sleeps

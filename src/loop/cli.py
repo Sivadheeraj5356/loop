@@ -117,7 +117,9 @@ def _parse_limits(pairs: list[str]) -> dict[str, Any]:
     for pair in pairs:
         key, _, value = pair.partition("=")
         try:
-            limits[key] = LIMITS[key](value)
+            limits[key] = v = LIMITS[key](value)
+            if not 0 < v < float("inf"):  # finite and positive; False for nan
+                raise ValueError(value)  # a clock must be a positive, finite number
         except (KeyError, ValueError) as exc:
             raise _fail(f"bad --limit {pair!r}; expected one of {sorted(LIMITS)} as k=v") from exc
     return limits
@@ -136,10 +138,8 @@ async def _readline() -> str:
             if not (ch := os.read(fd, 1)):
                 break
             buf += ch
-        if not buf:
-            return ""
-        if line := buf.decode(sys.stdin.encoding or "utf-8", "replace").strip():
-            return line
+        if (line := buf.decode(sys.stdin.encoding or "utf-8", "replace").strip()) or not buf:
+            return line  # "" only at EOF
 
 
 async def _human_seat(seat_id: str, port: Any, _rng: Any) -> None:
@@ -286,6 +286,8 @@ async def _run_job(env_cls: type, trials: list[Trial], job_dir: Path, opts: RunO
 
 def _run_worker(spec_file: Path, out: Path) -> None:
     """`loop.cloud.worker_command`: run a bundle's one `trial_spec.json` trial, sealed in `out`."""
+    if any(out.glob("*")) or out.is_file():
+        raise _fail(f"refusing to write into {out}: it already exists and is not empty")
     try:
         spec = json.loads(spec_file.read_text(encoding="utf-8"))
         trial = Trial(**{**spec["trial"], "seats": tuple(map(tuple, spec["trial"]["seats"]))})
@@ -311,13 +313,13 @@ def _run_contract(path: Path, opts: RunOpts, *plan: Any) -> list[Outcome]:
     if opts.plan_only:
         typer.echo(json.dumps(config, indent=2))
         return []
-    agents = {agent for trial in trials for _, agent in trial.seats}
+    humans = sum(a == "human" for _, a in trials[0].seats)  # each needs this one terminal
+    if humans and (opts.cloud or humans * min(opts.n_concurrent, len(trials)) > 1):
+        raise _fail("a human seat needs this terminal: no --cloud, one human seat at a time")
     if opts.cloud is None:
-        for agent in agents:  # fail up front on bad bindings
+        for agent in {a for t in trials for _, a in t.seats}:  # fail up front on bad bindings
             _runner(agent, job_dir, opts, env_cls)
         job = _run_job(env_cls, trials, job_dir, opts, initial_state)
-    elif "human" in agents:
-        raise _fail("a human seat needs this terminal; it cannot run with --cloud")
     else:
         from loop.cloud import run_cloud_job  # lazy: provider SDKs load only when dispatching
         job = run_cloud_job(opts.cloud, path, trials, job_dir, limits=opts.limits,
@@ -445,8 +447,8 @@ def kit(as_json: AsJson = False) -> None:
     if as_json:
         return typer.echo(json.dumps(kit_catalog()))
     for e in kit_catalog():
-        rows = [f"{e['name']}: {e['summary']}\n  visibility: {e['visibility']}"]
-        rows += [f"  {t[:-1]} {k}: {v}" for t in ("options", "actions") for k, v in e[t].items()]
+        rows = [f"{e['name']}: {e['summary']}\n  visibility: {e['visibility']}",
+                *(f"  {t[:-1]} {k}: {v}" for t in ("options", "actions") for k, v in e[t].items())]
         typer.echo("\n".join(rows) + "\n" + textwrap.indent(e["snippet"], "    "))
 
 
@@ -468,9 +470,8 @@ def init(directory: Annotated[Path | None, typer.Argument(help="Target dir.")] =
     target = directory or Path(template)
     if target.exists() and not target.is_dir():
         raise _fail(f"{target} exists and is not a directory")
-    for fn in ("contract.py", "contract.toml"):
-        if (target / fn).exists():
-            raise _fail(f"{target / fn} already exists; refusing to overwrite it")
+    if taken := [f for f in ("contract.py", "contract.toml") if (target / f).exists()]:
+        raise _fail(f"{target / taken[0]} already exists; refusing to overwrite it")
     name = re.sub(r"\W+", "_", target.resolve().name).strip("_").lower() or template
     seats, params = TEMPLATES[template]
     body = _load_template(template).replace(f'name = "{template}"', f'name = "{name}"', 1)

@@ -1,6 +1,6 @@
-"""On-disk state under `runs/<job_id>/`: `config.json`, `result.json` and `job.log` per job;
-append-only `events.jsonl`, sealing `result.json` and `seats/<seat_id>/` per trial; plus the
-read side: resolving a run directory and viewing a trial through a lens.
+"""On-disk state under `runs/<job_id>/`: `config.json`, `result.json`, `job.log` per job;
+append-only `events.jsonl`, sealing `result.json`, `seats/<seat_id>/` per trial; and the read
+side: resolving a run directory and viewing a trial through a lens.
 
 A trial directory without `result.json` is by definition unfinished: the seal is written
 last, via a temp file and `os.replace`, so a crash can never leave a half-written result.
@@ -21,7 +21,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from loop.core import Event, Outcome, redact, scrub_tokens
+from loop.core import Event, InfraError, Outcome, redact, scrub_tokens
 
 EVENTS_FILE = "events.jsonl"
 RESULT_FILE = "result.json"
@@ -37,12 +37,18 @@ class EventWriter:
     """Append events one flushed line at a time; a rejected event writes zero bytes."""
 
     def __init__(self, path: Path) -> None:
-        self._file = open(path, "a", encoding="utf-8")
+        self._file = open(path, "ab", buffering=0)  # raw: a failed write leaves nothing buffered
 
     def append(self, event: Event) -> None:
-        line = _dumps(event.to_dict()) + "\n"  # serialize fully before touching the file
-        self._file.write(line)
-        self._file.flush()
+        data = memoryview((_dumps(event.to_dict()) + "\n").encode())  # serialize first
+        pos = self._file.tell()
+        try:
+            while data:  # a raw write may be partial
+                data = data[self._file.write(data):]
+        except OSError:  # disk full etc.: never leave a torn line for the next event to follow
+            with contextlib.suppress(OSError):
+                self._file.truncate(pos)
+            raise
 
     def close(self) -> None:
         self._file.close()
@@ -56,10 +62,7 @@ class EventWriter:
 
 def read_jsonl(path: Path) -> list[dict[str, Any]]:
     """Read complete lines; a torn final line (no newline: killed mid-write) is dropped."""
-    lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
-    if lines and not lines[-1].endswith("\n"):
-        lines.pop()
-    return [json.loads(line) for line in lines]
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").split("\n")[:-1]]
 
 
 def read_events(path: Path) -> list[Event]:
@@ -91,10 +94,7 @@ def write_json(path: Path, obj: Any) -> None:
 
 def write_result(trial_dir: Path, outcome: Outcome,
                  provenance: dict[str, Any] | None = None) -> None:
-    """Seal the trial: its outcome, where it came from and the files it left behind.
-
-    Always the last write into `trial_dir`, and only once nothing else is writing there.
-    """
+    """Seal the trial: outcome, provenance, files left behind; the last write into `trial_dir`."""
     artifacts = sorted(p.relative_to(trial_dir).as_posix() for p in trial_dir.rglob("*")
                        if p.is_file() and not p.name.startswith(RESULT_FILE))
     write_json(trial_dir / RESULT_FILE, {**dataclasses.asdict(outcome), "artifacts": artifacts,
@@ -102,8 +102,7 @@ def write_result(trial_dir: Path, outcome: Outcome,
 
 
 def read_result(trial_dir: Path) -> Outcome | None:
-    path = trial_dir / RESULT_FILE
-    if not path.exists():
+    if not (path := trial_dir / RESULT_FILE).exists():
         return None
     raw = json.loads(path.read_text(encoding="utf-8"))
     return Outcome(raw["status"], raw["fault"], raw["metrics"], raw["reason"])
@@ -181,9 +180,9 @@ def read_state(path: Path) -> dict[str, Any]:
         raise ValueError(f"state file must contain a JSON object: {target}")
     if missing := [k for k in _STATE_KEYS if k not in raw]:
         raise ValueError(f"state file missing keys {missing}: {target}")
-    if (not isinstance(raw["contract"], str) or not isinstance(raw["params"], dict)
-            or isinstance(raw["seed"], bool) or not isinstance(raw["seed"], int)
-            or not isinstance(raw["env_state"], dict)):
+    name, params, seed, env_state = (raw[k] for k in _STATE_KEYS)
+    if not (isinstance(name, str) and isinstance(params, dict) and type(seed) is int
+            and isinstance(env_state, dict)):
         raise ValueError(f"state file has malformed fields: {target}")
     return raw
 
@@ -221,21 +220,25 @@ def log_line(job_dir: Path, text: str) -> None:
     job_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(UTC).isoformat(timespec="seconds")
     with open(job_dir / "job.log", "a", encoding="utf-8") as log:
-        log.write(f"{stamp} {' '.join(text.split())}\n")
+        log.write(f"{stamp} {scrub_tokens(' '.join(text.split()))}\n")
 
 
 async def run_with_retry(attempt: Callable[[Path], Awaitable[Outcome]], trial_dir: Path, *,
                          max_attempts: int = 2) -> Outcome:
     """Run `attempt(trial_dir)`, rerunning from a wiped directory after infra failures.
 
-    A raised exception or a `fault="infra"` outcome is an infra failure; each one is logged
-    as a line in the job's `job.log`. The last attempt's directory is kept as evidence.
+    Only `InfraError` or a `fault="infra"` outcome retries (each logged to `job.log`); any other
+    exception is a bug, returned as an `env` error. A directory that was non-empty beforehand is
+    not ours: never wiped, so a single attempt. The last attempt's directory is kept as evidence.
     """
+    max_attempts = max_attempts if not any(trial_dir.glob("*")) else 1  # never wipe what we lack
     for n in range(1, max_attempts + 1):
         try:
             outcome = await attempt(trial_dir)
-        except Exception as exc:
+        except InfraError as exc:
             outcome = Outcome("error", "infra", reason=f"{type(exc).__name__}: {exc}")
+        except Exception as exc:
+            return Outcome("error", "env", reason=f"{type(exc).__name__}: {exc}")
         if outcome.fault != "infra":
             return outcome
         log_line(trial_dir.parent,
