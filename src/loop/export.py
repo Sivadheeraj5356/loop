@@ -7,9 +7,9 @@ are embedded only for the matching `seat:<id>`. Neither ever writes inside `runs
 
 from __future__ import annotations
 
-import dataclasses
 import html
 import json
+import os
 from pathlib import Path
 from string import Template
 from typing import Any
@@ -119,15 +119,18 @@ def _view(trial_dir: Path, lens: str) -> tuple[list[Event], dict[str, Any] | Non
     """The trial's events through `lens` and its outcome's public projection (if sealed)."""
     outcome = read_result(trial_dir)
     raw = read_events(trial_dir / EVENTS_FILE) if (trial_dir / EVENTS_FILE).is_file() else []
-    events = [dataclasses.replace(e, data=_scrub(e.data)) for e in redact(raw, lens)]
+    events = [Event.from_dict(_scrub(e.to_dict())) for e in redact(raw, lens)]  # kind, data, all
     return events, None if outcome is None else _scrub(outcome.public())
 
 
 def _sidecars(trial_dir: Path, seat_id: str) -> dict[str, Any]:
     """One seat's own `seats/<seat_id>/` logs, capability URLs scrubbed."""
     out: dict[str, Any] = {}
+    seat_dir = trial_dir / "seats" / seat_id
     for name in SIDECARS:
-        path = trial_dir / "seats" / seat_id / name
+        path = seat_dir / name
+        if any(p.is_symlink() for p in (seat_dir.parent, seat_dir, path)):
+            raise ValueError(f"refusing symlinked seat log: {path}")
         if path.is_file():
             raw = (read_jsonl(path) if name.endswith(".jsonl")
                    else json.loads(path.read_text(encoding="utf-8")))
@@ -138,7 +141,7 @@ def _sidecars(trial_dir: Path, seat_id: str) -> dict[str, Any]:
 # ------------------------------------------------ ATIF export
 
 
-def _step(event: Event) -> dict[str, Any]:
+def _step(event: Event, seen: set[str]) -> dict[str, Any]:
     step: dict[str, Any] = {
         "step_id": event.seq + 1, "source": "agent" if event.seat else "system",
         "message": f"{event.kind} {json.dumps(event.data, sort_keys=True)}",
@@ -148,7 +151,11 @@ def _step(event: Event) -> dict[str, Any]:
         step["timestamp"] = event.ts
     payload = event.data.get("payload")
     if event.kind == "action" and event.seat and isinstance(payload, dict):
-        step["tool_calls"] = [{"tool_call_id": str(event.data.get("action_id")),
+        aid = str(event.data.get("action_id"))
+        if aid in seen:  # a retried action repeats its id: ATIF tool_call_ids must be unique
+            aid = f"{aid}:{event.seq}"
+        seen.add(aid)
+        step["tool_calls"] = [{"tool_call_id": aid,
                                "function_name": str(event.data.get("name")),
                                "arguments": payload}]
     return step
@@ -159,11 +166,12 @@ def export_trial_atif(trial_dir: Path, lens: str = "public") -> dict[str, Any]:
     seat_id, trial_dir = _seat_of(lens), Path(trial_dir)
     events, outcome = _view(trial_dir, lens)
     extra: dict[str, Any] = {"lens": lens}
+    seen: set[str] = set()
     if seat_id is not None:
         extra["seat_sidecars"] = _sidecars(trial_dir, seat_id)
     traj = {"schema_version": ATIF_VERSION, "session_id": trial_dir.name,
             "agent": {"name": "loop", "version": __version__},
-            "steps": [_step(e) for e in events],
+            "steps": [_step(e, seen) for e in events],
             "final_metrics": {"total_steps": len(events), "extra": {"outcome": outcome}},
             "extra": extra}
     validate_atif(traj)
@@ -278,7 +286,15 @@ def write_out(text: str, output: Path | None, *sealed: Path) -> None:
     """Print an export, or write it to `output`: never inside any `sealed` run directory."""
     if output is None:
         print(text)
-    elif any(output.resolve().is_relative_to(s.resolve()) for s in sealed):
+        return
+    here, real = Path(os.path.abspath(output)), output.resolve()
+    if any(real.is_relative_to(s.resolve()) or any(  # samefile: case-insensitive disks, links
+            p.exists() and s.exists() and os.path.samefile(p, s)
+            for p in (here, *here.parents, *real.parents)) for s in sealed):
         raise ValueError(f"refusing to write {output} inside sealed runs directory")
-    else:
-        output.write_text(text + "\n", encoding="utf-8")
+    tmp = output.with_name(f".{output.name}.{os.getpid()}.tmp")  # never truncate a shared inode
+    try:
+        tmp.write_text(text + "\n", encoding="utf-8")
+        os.replace(tmp, output)
+    finally:
+        tmp.unlink(missing_ok=True)

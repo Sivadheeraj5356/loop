@@ -368,3 +368,98 @@ def test_events_and_outcomes_scrub_mcp_tokens_and_atif_accepts_null_agent_fields
         "tool_calls": None, "metrics": None,
     })
     validate_atif(traj)
+
+
+# ------------------------------------------------------------------ v0.2.5 hardening
+
+
+def _one_trial(tmp_path: Path, events: list[Event]) -> Path:
+    from loop.store import EventWriter, write_result
+
+    trial_dir = tmp_path / "job" / "t0000"
+    trial_dir.mkdir(parents=True)
+    with EventWriter(trial_dir / "events.jsonl") as w:
+        for event in events:
+            w.append(event)
+    write_result(trial_dir, Outcome("completed"))
+    return trial_dir
+
+
+def test_capability_urls_are_scrubbed_from_event_kind_too(tmp_path: Path) -> None:
+    from loop.export import export_atif, render_html
+
+    tok = "Q" * 40
+    trial_dir = _one_trial(tmp_path, [Event(0, f"dial /mcp/{tok}", {"ok": 1}, seat="seat_0")])
+    assert tok not in json.dumps(export_atif(trial_dir)) and tok not in render_html(trial_dir)
+    assert "/mcp/<REDACTED>" in json.dumps(export_atif(trial_dir))
+
+
+def test_retried_action_ids_become_unique_tool_call_ids(tmp_path: Path) -> None:
+    from loop.export import export_trial_atif, validate_atif
+
+    act = {"action_id": "a1", "name": "bid", "payload": {"amount": 1}}
+    retried = [act, act, {**act, "action_id": "a2"}]
+    trial_dir = _one_trial(tmp_path, [Event(i, "action", d, seat="seat_0")
+                                      for i, d in enumerate(retried)])
+    traj = export_trial_atif(trial_dir)
+    ids = [c["tool_call_id"] for s in traj["steps"] for c in s.get("tool_calls", [])]
+    assert ids == ["a1", "a1:1", "a2"] and len(set(ids)) == len(ids)
+    validate_atif(traj)
+
+
+def test_seat_export_refuses_symlinked_seat_dirs_and_sidecars(job: Path, tmp_path: Path) -> None:
+    import shutil
+
+    from loop.export import export_trial_atif
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "calls.jsonl").write_text('{"stolen": "OUTSIDE-SECRET"}\n')
+    trial = tmp_path / "t0000"
+    shutil.copytree(job / "t0000", trial)
+    shutil.rmtree(trial / "seats" / "seat_0")
+    (trial / "seats" / "seat_0").symlink_to(outside, target_is_directory=True)
+    with pytest.raises(ValueError, match="symlink"):
+        export_trial_atif(trial, "seat:seat_0")
+    assert "OUTSIDE-SECRET" not in json.dumps(export_trial_atif(trial, "seat:seat_1"))
+
+    (trial / "seats" / "seat_0").unlink()
+    (trial / "seats" / "seat_0").mkdir()
+    (trial / "seats" / "seat_0" / "calls.jsonl").symlink_to(outside / "calls.jsonl")
+    with pytest.raises(ValueError, match="symlink"):
+        export_trial_atif(trial, "seat:seat_0")
+
+
+def test_write_out_replaces_atomically_and_never_truncates_a_hardlinked_inode(
+        tmp_path: Path) -> None:
+    import os
+
+    from loop.export import write_out
+
+    (tmp_path / "runs").mkdir()
+    original = tmp_path / "keep.txt"
+    original.write_text("sealed bytes")
+    target = tmp_path / "out.html"
+    os.link(original, target)
+    write_out("new", target, tmp_path / "runs")
+    assert target.read_text() == "new\n" and original.read_text() == "sealed bytes"
+    assert [p.name for p in tmp_path.iterdir() if p.name.endswith(".tmp")] == []
+
+
+def test_write_out_refuses_sealed_dirs_by_identity_not_spelling(tmp_path: Path) -> None:
+    from loop.export import write_out
+
+    runs = tmp_path / "runs"
+    (runs / "job").mkdir(parents=True)
+    link = tmp_path / "alias"
+    link.symlink_to(runs, target_is_directory=True)
+    for bad in (runs / "job" / "x.html", link / "job" / "x.html", link / "new" / "x.html"):
+        with pytest.raises(ValueError, match="sealed"):
+            write_out("x", bad, runs, runs / "job")
+    upper = tmp_path / "RUNS"
+    if upper.exists():  # a case-insensitive disk (macOS default): same directory, other spelling
+        with pytest.raises(ValueError, match="sealed"):
+            write_out("x", upper / "job" / "x.html", runs, runs / "job")
+    assert not (runs / "job" / "x.html").exists()
+    write_out("fine", tmp_path / "ok.html", runs, runs / "job")
+    assert (tmp_path / "ok.html").read_text() == "fine\n"

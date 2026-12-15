@@ -378,3 +378,22 @@ def test_config_rejects_float_seats_and_init_guards_existing_files(tmp_path: Pat
     (partial / "contract.toml").write_text("# mine\n")
     bad_toml = subprocess.run([str(LOOP), "init", str(partial)], capture_output=True, text=True)
     assert bad_toml.returncode == 2 and (partial / "contract.toml").read_text() == "# mine\n"
+
+
+async def test_round_settled_carries_per_seat_majority_bonuses_that_sum_to_the_pot() -> None:
+    fig = _mod()
+    for seed in range(12):
+        events: list[Any] = []
+        out = await run_trial(
+            fig.Figgie(), _trial(seed=seed, rounds=1, ticks=4),
+            {f"seat_{i}": random_seat for i in range(4)}, events.append,
+        )
+        assert out.status == "completed"
+        settled = next(e.data for e in events if e.kind == "round.settled")
+        bonuses = settled["majority_bonuses"]
+        assert sorted(bonuses) == [f"seat_{i}" for i in range(4)]  # every seat, winners or not
+        assert {s for s, v in bonuses.items() if v > 0} <= set(settled["majority_winners"])
+        assert all(bonuses[s] == 0 for s in bonuses if s not in settled["majority_winners"])
+        floor = settled["majority_bonus_each"]  # remainder cents make some winners exceed it
+        assert all(floor <= bonuses[s] <= floor + 0.01 + 1e-9 for s in settled["majority_winners"])
+        assert abs(sum(bonuses.values()) - floor * len(settled["majority_winners"])) < 0.05

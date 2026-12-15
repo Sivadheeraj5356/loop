@@ -23,13 +23,14 @@ from loop import __version__
 from loop.core import InfraError, Outcome, Trial
 from loop.store import log_line, read_result, write_result
 
-SPEC_FILE = "trial_spec.json"
-REMOTE_ROOT = "/tmp/loop"  # each worker is its own sandbox, so fixed paths never collide
+SPEC_FILE, REMOTE_ROOT = "trial_spec.json", "/tmp/loop"  # a sandbox per worker: no clashes
 REMOTE_BUNDLE, REMOTE_TRIAL_TGZ = "/tmp/loop-bundle.tgz", "/tmp/loop-trial.tgz"
 WORKER_TIMEOUT_SEC, POLL_SEC, _DONE = 3600, 5.0, ("SUCCEEDED", "FAILED")  # POLL_SEC: AWS Batch
-_TRIAL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")  # one safe path component
+_TRIAL_ID = re.compile(r"(?!(?:job\.log|config\.json|result\.json(?:\.tmp)?)$)"  # job files
+                       r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", re.I)  # else one safe path component
+_MAX_MEMBERS, _MAX_UNPACKED = 5000, 256 * 2**20  # a trial dir is small: cap what a worker returns
 _WORKER_ENV = re.compile(  # allowlisted model-provider keys/endpoints + non-control LOOP_*
-    r"LOOP_(?!AWS(?:_|$)|WORKER(?:_|$))\w+|GOOGLE_API_KEY|HF_TOKEN|HUGGINGFACE_HUB_TOKEN"
+    r"LOOP_(?!(?:AWS|WORKER|MCP)(?:_|$))\w+|GOOGLE_API_KEY|HF_TOKEN|HUGGINGFACE_HUB_TOKEN"
     r"|ANTHROPIC_AUTH_TOKEN|REPLICATE_API_TOKEN|OPENAI_(ORG_ID|PROJECT|API_VERSION)"
     r"|AZURE_(OPENAI_)?API_(KEY|BASE|VERSION)|AZURE_OPENAI_ENDPOINT|VERTEXAI_(PROJECT|LOCATION)"
     r"|(ANTHROPIC|OPENAI|GEMINI|DEEPSEEK|XAI|TOGETHER|TOGETHERAI|GROQ|MISTRAL|COHERE|OPENROUTER"
@@ -112,9 +113,8 @@ async def run_cloud_job(provider: str, contract_path: Path, trials: list[Trial],
                 failure = f"{type(exc).__name__}: {exc}"
         log_line(job_dir, f"{bundle['trial_id']} {provider} worker failed: {failure}")
         trial_dir.mkdir(parents=True, exist_ok=True)
-        for name in ("result.json", "result.json.tmp"):
-            if (p := trial_dir / name).is_dir():
-                shutil.rmtree(p)
+        for name in ("result.json", "result.json.tmp"):  # a worker may have left dirs there
+            shutil.rmtree(trial_dir / name, ignore_errors=True)  # (files and links are kept)
         outcome = Outcome("error", "infra", reason=f"cloud {provider} worker: {failure}")
         write_result(trial_dir, outcome, {"cloud": provider, "trial": bundle["spec"]["trial"]})
         return outcome
@@ -160,16 +160,16 @@ async def _quiet(fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> None:
 
 def _unpack(archive: bytes, out_dir: Path) -> None:
     """Safely extract regular files/dirs only (guards CVE-2025-4517, symlinks, absolute paths)."""
-    out_dir.mkdir(parents=True, exist_ok=True)
-    root = out_dir.resolve()
+    root, total = out_dir.resolve(), 0  # (created by the first member, never for an empty tar)
     with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
         targets: list[tuple[tarfile.TarInfo, Path]] = []
-        for m in tar.getmembers():
-            dest = (root / m.name).resolve()
-            if (not (m.isreg() or m.isdir()) or m.name.startswith("/") or "\\" in m.name
+        for m in tar:  # lazily: a bomb is refused before it is ever listed in full
+            dest, total = (root / m.name).resolve(), total + m.size
+            if (len(targets) >= _MAX_MEMBERS or total > _MAX_UNPACKED
+                    or not (m.isreg() or m.isdir()) or m.name.startswith("/") or "\\" in m.name
                     or ".." in Path(m.name).parts or not dest.is_relative_to(root)
                     or (m.isreg() and dest == root)):
-                raise InfraError(f"refusing unsafe tar member: {m.name!r}")
+                raise InfraError(f"refusing unsafe or oversized tar member: {m.name!r}")
             targets.append((m, dest))
         for m, dest in targets:
             (dest if m.isdir() else dest.parent).mkdir(parents=True, exist_ok=True)

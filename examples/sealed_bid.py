@@ -37,6 +37,7 @@ class SealedBidEnv:
         return tuple(SeatSpec(seat_id, "bidder") for seat_id in SEATS)
 
     async def start(self, ctx: EnvContext) -> None:
+        self.valuations, self.bids, self.all_bids_in = {}, {}, asyncio.Event()  # a clean slate
         for seat_id in SEATS:
             rng = ctx.rng("valuation", seat_id)
             self.valuations[seat_id] = rng.randint(1, 100)

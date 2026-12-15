@@ -48,6 +48,11 @@ class Bazaar(TickKit):
             "ask": {"price": PRICES}, "bid": {"quantity": QUANTITIES, "limit": PRICES}})
         return BazaarState()
 
+    def opening(self, state, emit):  # re-runs on --from: replay the table, never re-trade
+        for post in self.board.posts:
+            emit("board.post", dict(post), seat=post["seat"])
+        emit("market.open", {"balances": self.ledger.to_state()["balances"]})
+
     def legal(self, state, seat_id, action):
         wanted = Ask if seat_id == "seller" else Bid
         return None if isinstance(action, wanted) else f"{seat_id} may only {wanted.__name__}"

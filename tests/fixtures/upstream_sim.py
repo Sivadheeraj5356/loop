@@ -164,7 +164,40 @@ def _run_infra_abort(host: object, _params: dict, _seed: int) -> None:
     host.outcome("completed", {"unexpected": True})
 
 
+def _run_dirty_exit(host: object, _params: dict, _seed: int) -> None:
+    host.outcome("completed", {"ok": True})
+    sys.exit(3)
+
+
+def _run_linger(host: object, _params: dict, _seed: int) -> None:
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    host.outcome("completed", {"ok": True})
+    time.sleep(600)
+
+
+def _run_pipe_holder(host: object, params: dict, _seed: int) -> None:
+    """Leave a session-escaped grandchild holding every inherited pipe open, then finish."""
+    child = subprocess.Popen(
+        [sys.executable, "-c", "import signal, time; signal.signal(signal.SIGINT, signal.SIG_IGN);"
+         " time.sleep(600)"], start_new_session=True, pass_fds=[int(os.environ["LOOP_PROTO_FD"])],
+        stdout=2, stderr=2)
+    Path(params["pid_file"]).write_text(str(child.pid), encoding="utf-8")
+    host.outcome("completed", {"ok": True})
+    if params.get("stay"):  # still alive at teardown, so wait() sits behind the held pipes
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        time.sleep(600)
+
+
+def _run_inf_complete(_host: object, _params: dict, _seed: int) -> None:
+    _raw_proto('{"op":"complete","id":"1","seat":"seat_0","request":{"x":1e999}}\n')
+    time.sleep(5)
+
+
 _MODES = {
+    "dirty_exit": _run_dirty_exit,
+    "linger": _run_linger,
+    "pipe_holder": _run_pipe_holder,
+    "inf_complete": _run_inf_complete,
     "full": _run_full,
     "traversal": _run_traversal,
     "bad_vis": _run_bad_vis,

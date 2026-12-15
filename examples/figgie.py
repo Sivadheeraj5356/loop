@@ -317,9 +317,11 @@ class Figgie(TickKit):
         top = max(goal_held.values())
         winners = sorted(s for s in seats if goal_held[s] == top)
         base_cents, rem_cents = divmod(bonus_cents, len(winners))
+        bonuses = dict.fromkeys(seats, 0.0)  # what each seat actually got, remainder cents included
         extra = set(rng.sample(winners, rem_cents) if rng is not None else winners[:rem_cents])
         for seat in winners:
             payout = Decimal(base_cents + (1 if seat in extra else 0)) / CENTS
+            bonuses[seat] = float(payout)
             if payout > 0:
                 self.ledger.transfer(POT_ACCOUNT, seat, payout, ref=f"r{r}:bonus:{seat}")
         for seat in seats:
@@ -337,6 +339,7 @@ class Figgie(TickKit):
             "round": r + 1, "common_suit": state.common_suit, "goal_suit": goal,
             "goal_suit_count": state.deck_counts[goal], "deck_counts": state.deck_counts,
             "majority_winners": winners, "majority_bonus_each": float(Decimal(base_cents) / CENTS),
+            "majority_bonuses": bonuses,
             "hands": state.hands, "pnl": pnl,
         })
         emit("nature.audit", {

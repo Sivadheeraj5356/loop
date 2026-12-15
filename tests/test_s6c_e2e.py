@@ -907,3 +907,21 @@ def test_single_trial_refuses_a_nonempty_out_dir_and_leaves_it_untouched(tmp_pat
     _clean_failure(proc, "refusing", "mine")
     assert [p.name for p in out.iterdir()] == ["notes.txt"]
     assert (out / "notes.txt").read_text() == "keep me"
+
+
+def test_bazaar_resume_replays_board_posts_and_balances(tmp_path: Path) -> None:
+    _ok(tmp_path, "run", str(BAZAAR), *RANDOM, "--seed", "7", "--stop-at", "tick=2")
+    paused = _jobs(tmp_path)[0] / "trial-000"
+    before = [e["data"] for e in _events(paused) if e["kind"] == "board.post"]
+    assert len(before) == 4  # ask + bid on each of the two ticks played
+    _ok(tmp_path, "run", str(BAZAAR), *RANDOM, "--from", str(paused), "--quiet")
+    resumed = _jobs(tmp_path)[-1] / "trial-000"
+    events = _events(resumed)
+    kinds = [e["kind"] for e in events]
+    replay = [e["data"] for e in events[:kinds.index("tick")] if e["kind"] == "board.post"]
+    assert replay == before  # the earlier table talk is back, ahead of the first live tick
+    opened = next(e for e in events if e["kind"] == "market.open")
+    balances = json.loads((paused / "state.json").read_text())["env_state"]["helpers"][
+        "ledger"]["balances"]
+    assert opened["data"]["balances"] == balances and sum(balances.values()) == 100
+    _assert_bazaar_conserved(resumed, earlier_trades=balances["seller"])

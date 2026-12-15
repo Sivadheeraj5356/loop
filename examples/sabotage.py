@@ -114,9 +114,7 @@ class Sabotage(TickKit):
 
     def opening(self, state: SabotageState, emit: Any) -> None:
         """Emit live public mission state and each seat's secret team card (safe on `--from`)."""
-        # Re-bind Saboteur DM topology from restored state (PrivateDMs is stateless on resume).
-        s0, s1 = state.saboteurs
-        self.dms = PrivateDMs({s0: [s1], s1: [s0]})
+        # (the Saboteur DM topology is restored with the helpers: PrivateDMs.to_state/from_state)
         sabs = set(state.saboteurs)
         emit("table.open", {
             "mission": state.mission_idx + 1, "mission_size": MISSION_SIZES[state.mission_idx],

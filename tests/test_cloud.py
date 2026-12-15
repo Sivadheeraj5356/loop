@@ -169,6 +169,42 @@ def test_bundle_rejects_bad_inputs(tmp_path: Path) -> None:
         cloud.package_bundle(SEALED_BID, dataclasses.replace(_trial(0), trial_id="../evil"), {})
 
 
+@pytest.mark.parametrize("trial_id", ["job.log", "config.json", "result.json", "result.json.tmp",
+                                      "JOB.LOG", "Config.JSON"])
+def test_trial_ids_cannot_collide_with_job_level_files(tmp_path: Path, trial_id: str) -> None:
+    with pytest.raises(ValueError, match="plain file name"):
+        cloud.package_bundle(SEALED_BID, dataclasses.replace(_trial(0), trial_id=trial_id), {})
+    for fine in ("job.log.1", "my-config.json", "result", "t000"):
+        cloud.package_bundle(SEALED_BID, dataclasses.replace(_trial(0), trial_id=fine), {})
+
+
+def _tar(members: list[tuple[str, int]]) -> bytes:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for name, size in members:
+            info = tarfile.TarInfo(name)
+            info.size = size
+            tar.addfile(info, io.BytesIO(b"\0" * size))
+    return buf.getvalue()
+
+
+def test_unpack_caps_member_count_and_total_bytes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                  ) -> None:
+    monkeypatch.setattr(cloud, "_MAX_MEMBERS", 3)
+    monkeypatch.setattr(cloud, "_MAX_UNPACKED", 100)
+    cloud._unpack(_tar([("a", 40), ("b", 40), ("c", 20)]), tmp_path / "ok")  # exactly at the caps
+    assert (tmp_path / "ok" / "c").stat().st_size == 20
+    with pytest.raises(InfraError, match="oversized"):
+        cloud._unpack(_tar([(f"f{i}", 0) for i in range(4)]), tmp_path / "many")
+    with pytest.raises(InfraError, match="oversized"):
+        cloud._unpack(_tar([("a", 60), ("b", 41)]), tmp_path / "big")
+    assert not (tmp_path / "many").exists() and not (tmp_path / "big").exists()  # all or nothing
+
+
+def test_unpack_default_caps_admit_a_real_trial_dir() -> None:
+    assert cloud._MAX_MEMBERS >= 1000 and cloud._MAX_UNPACKED >= 64 * 2**20
+
+
 # ------------------------------------------------------------------------ job fan-out
 
 
@@ -563,7 +599,7 @@ def test_bundle_skips_symlinks_and_runs_and_worker_env_drops_control_keys(
     wenv = cloud._worker_env()
     assert "DAYTONA_API_KEY" not in wenv and "LOOP_AWS_BUCKET" not in wenv
     assert wenv["ANTHROPIC_API_KEY"] == "ant-secret"
-    assert wenv["LOOP_MCP_PUBLIC_URL"] == "https://mcp.example"
+    assert "LOOP_MCP_PUBLIC_URL" not in wenv  # MCP bridge settings are local, never forwarded
 
 
 async def test_aws_cancellation_terminates_job_and_cleans_s3(
@@ -592,10 +628,11 @@ _FORWARDED = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "OP
               "OPENAI_ORG_ID", "GEMINI_API_KEY", "GOOGLE_API_KEY", "HF_TOKEN",
               "HUGGINGFACE_HUB_TOKEN", "AZURE_API_KEY", "AZURE_API_BASE", "AZURE_API_VERSION",
               "PERPLEXITYAI_API_KEY", "TOGETHERAI_API_KEY", "REPLICATE_API_TOKEN",
-              "VERTEXAI_PROJECT", "LOOP_MCP_PUBLIC_URL")
+              "VERTEXAI_PROJECT", "LOOP_SAFE_TUNING")
 _WITHHELD = ("STRIPE_API_KEY", "GITHUB_API_KEY", "DAYTONA_API_KEY", "MODAL_TOKEN_SECRET",
              "AWS_SECRET_ACCESS_KEY", "AZURE_STORAGE_SAS_URL", "AZURE_COSMOS_API_KEY",
-             "LOOP_AWS", "LOOP_AWS_BUCKET", "LOOP_WORKER", "LOOP_WORKER_PIP", "FOO_API_KEY")
+             "LOOP_AWS", "LOOP_AWS_BUCKET", "LOOP_WORKER", "LOOP_WORKER_PIP", "FOO_API_KEY",
+             "LOOP_MCP", "LOOP_MCP_HOST", "LOOP_MCP_PUBLIC_URL", "loop_mcp_token")
 
 
 def test_worker_env_forwards_only_model_provider_keys(monkeypatch: pytest.MonkeyPatch) -> None:

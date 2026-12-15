@@ -27,7 +27,8 @@ _AUX_RE = re.compile(r"^\$aux:[a-z0-9][a-z0-9_-]{0,47}$")
 _RESERVED = frozenset({"trial.start", "trial.meta", "trial.end"})
 _CREDENTIAL_RE = re.compile(
     r"(?:^|_)(?:(?:API)?KEY|TOKEN|SECRET|PASSWORD|CREDENTIALS?)(?:_|$)"
-    r"|^(?:OPENAI|ANTHROPIC|GEMINI|COHERE|MISTRAL)_", re.IGNORECASE,
+    r"|^(?:OPENAI|ANTHROPIC|GEMINI|COHERE|MISTRAL|AZURE_STORAGE|LOOP_MCP)_"
+    r"|(?:^|_)(?:PAT|COOKIE)$|^(?:DATABASE_URL|SSH_AUTH_SOCK)$", re.IGNORECASE,
 )
 
 # Stdlib-only child bootstrap (zero `loop` imports): dups fd 1 & redirects stdout->stderr FIRST.
@@ -109,6 +110,7 @@ async def _handle_complete(msg: dict[str, Any], proc: Process, trial_dir: Path,
     if not (bool(cid) if isinstance(cid, str) else type(cid) is int) or not isinstance(req, dict):
         raise ValueError("complete requires non-empty 'id' and dict 'request'")
     is_aux, seat = _check_seat(msg.get("seat"), allow_aux=True), msg["seat"]
+    _dumps(req)  # refuses overflow floats (1e999 -> inf) before any model call is made
     try:
         resp = await complete_fn(seat, req) if complete_fn else None
         if not isinstance(resp, dict):
@@ -117,7 +119,8 @@ async def _handle_complete(msg: dict[str, Any], proc: Process, trial_dir: Path,
     except InfraError:
         raise
     except Exception as exc:
-        reply = _dumps({"id": cid, "ok": False, "error": str(exc)})
+        err = f"model call failed: {type(exc).__name__}"  # never relay provider text to the child
+        reply = _dumps({"id": cid, "ok": False, "error": err})
     else:
         if is_aux:
             emit("aux.complete", {"id": cid, "seat": seat, "request": req, "response": resp},
@@ -164,9 +167,15 @@ async def _drain_stderr(stream: asyncio.StreamReader, trial_dir: Path) -> None:
                 log_line(trial_dir.parent, f"{trial_dir.name}: {text}")
 
 
+async def _discard(stream: asyncio.StreamReader) -> None:
+    while await stream.read(65536):  # a noisy child must never block on a full pipe
+        pass
+
+
 async def _teardown(proc: Process, stderr_task: asyncio.Task[None], stop_wait_sec: float) -> None:
     if proc.stdin:
         proc.stdin.close()
+    drain = asyncio.create_task(_discard(proc.stdout))  # type: ignore[arg-type]
     try:
         if proc.returncode is None:
             with contextlib.suppress(ProcessLookupError):
@@ -176,10 +185,13 @@ async def _teardown(proc: Process, stderr_task: asyncio.Task[None], stop_wait_se
     finally:
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(proc.pid, signal.SIGKILL)
-    await proc.wait()
-    await asyncio.wait([stderr_task], timeout=1.0)
-    stderr_task.cancel()
-    await asyncio.gather(stderr_task, return_exceptions=True)
+    with contextlib.suppress(TimeoutError):  # bounded: a grandchild may still hold the pipes
+        await asyncio.wait_for(proc.wait(), stop_wait_sec)
+    await asyncio.wait([stderr_task, drain], timeout=1.0)
+    for task in (stderr_task, drain):
+        task.cancel()
+    await asyncio.gather(stderr_task, drain, return_exceptions=True)
+    proc._transport.close()  # type: ignore[attr-defined]  # release pipes a grandchild holds
 
 
 async def _execute_child(cmd: list[str], trial_dir: Path, complete_fn: CompleteFn | None,
@@ -198,8 +210,12 @@ async def _execute_child(cmd: list[str], trial_dir: Path, complete_fn: CompleteF
         if proc.stdin:
             proc.stdin.close()
         with contextlib.suppress(TimeoutError):
-            await asyncio.wait_for(proc.wait(), min(0.5 if outcome else 1.0, stop_wait_sec))
+            grace = stop_wait_sec if outcome else min(1.0, stop_wait_sec)
+            await asyncio.wait_for(proc.wait(), grace)
         rc = proc.returncode
+        if outcome and outcome.status == "completed" and rc != 0:  # never seal a dirty exit
+            return Outcome("error", "env", reason="child did not exit cleanly after its outcome"
+                           + ("" if rc is None else f" (status {rc})"))
         return outcome or Outcome("error", "env", reason=(f"child exited with status {rc}"
                                                           if rc else "child sent no outcome"))
     except TimeoutError:

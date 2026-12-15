@@ -26,6 +26,7 @@ from typing import Any
 import pytest
 
 from loop import __version__
+from loop.core import Trial
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = ROOT / "examples" / "sealed_bid.py"
@@ -391,3 +392,24 @@ async def test_sealed_bid_catalog_is_frozen_and_awaiting_tracks_the_bid() -> Non
     await env.act("seat_0", "seat_0:1", "bid", {"amount": 3})
     assert env.action_specs("seat_0") == catalog, "bidding must not shrink the tool catalog"
     assert not env.awaiting("seat_0") and env.awaiting("seat_1")
+
+
+async def test_sealed_bid_start_resets_state_so_an_env_instance_can_be_replayed() -> None:
+    from loop.core import random_seat, run_trial
+
+    spec = importlib.util.spec_from_file_location("sealed_bid_replay", EXAMPLE)
+    module = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
+    spec.loader.exec_module(module)  # type: ignore[union-attr]
+    env = module.SealedBidEnv()
+    seats = tuple((s.seat_id, "policy:random") for s in env.seats({}))
+    for seed in (1, 2):
+        events: list[Any] = []
+        trial = Trial(f"t{seed}", "sealed_bid", {}, seed, "main", seats)
+        out = await run_trial(env, trial, {s: random_seat for s, _ in seats}, events.append,
+                              trial_timeout_sec=10.0)
+        assert out.status == "completed", out
+        assert len(env.bids) == len(seats) and len(env.valuations) == len(seats)
+        deals = [e for e in events if e.kind == "private.valuation"]
+        assert len(deals) == len(seats)
+        acted = {e.seat for e in events if e.kind == "action"}
+        assert acted == {s for s, _ in seats}, f"run {seed}: seats were never asked to bid"

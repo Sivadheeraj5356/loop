@@ -478,7 +478,7 @@ async def test_complete_fn_regular_error_replies_ok_false_and_child_can_recover(
     assert outcome == Outcome("completed", None, {"recovered": True}, "")
     events = read_events(trial_dir / EVENTS_FILE)
     rec = [e for e in events if e.kind == "complete.recovered"]
-    assert len(rec) == 1 and "model rejected prompt" in rec[0].data["error"]
+    assert len(rec) == 1 and rec[0].data["error"] == "model call failed: ValueError"
 
 
 async def test_complete_fn_infra_error_aborts_and_retries_via_run_with_retry(
@@ -680,3 +680,84 @@ async def test_overflow_outcome_and_deep_nesting_seal_as_env_error(
     sealed = read_result(trial_dir)
     assert sealed is not None and sealed.status == "error" and sealed.fault == "env"
 
+
+
+# ------------------------------------------------------------------- v0.2.5 hardening
+
+
+def test_scrub_env_strips_the_v025_credential_families() -> None:
+    from loop.adapter import scrub_env
+
+    secrets = ["AZURE_STORAGE_KEY", "AZURE_STORAGE_CONNECTION_STRING", "DATABASE_URL",
+               "LOOP_MCP_HOST", "LOOP_MCP_TOKEN", "GITHUB_PAT", "github_pat", "SESSION_COOKIE",
+               "SSH_AUTH_SOCK"]
+    cleaned = scrub_env({**SAFE_KEYS, **{k: "x" for k in secrets}, "PATH_PAT_ROOT": "keep",
+                         "DATABASE_URL_FILE": "keep", "COOKIE_JAR_DIR": "keep"})
+    assert not set(secrets) & set(cleaned)
+    assert {"PATH_PAT_ROOT", "DATABASE_URL_FILE", "COOKIE_JAR_DIR"} <= set(cleaned)
+    assert all(cleaned[k] == v for k, v in SAFE_KEYS.items())
+
+
+async def test_complete_fn_error_text_never_reaches_the_child(tmp_path: Path) -> None:
+    from loop.adapter import run_adapted_trial
+
+    async def complete_fn(_seat: str, _req: dict[str, Any]) -> dict[str, Any]:
+        raise RuntimeError("401 bad key sk-ant-SECRET-1234 at https://internal.example/v1")
+
+    trial_dir = tmp_path / "job" / "trial-000"
+    await run_adapted_trial(FIXTURE, trial_dir, complete_fn,
+                            params={"mode": "complete_error_recover"})
+    text = (trial_dir / EVENTS_FILE).read_text(encoding="utf-8")
+    assert "sk-ant-SECRET" not in text and "internal.example" not in text
+    assert "model call failed: RuntimeError" in text
+
+
+async def test_non_finite_complete_request_never_reaches_complete_fn(tmp_path: Path) -> None:
+    from loop.adapter import run_adapted_trial
+
+    calls: list[str] = []
+
+    async def complete_fn(seat: str, _req: dict[str, Any]) -> dict[str, Any]:
+        calls.append(seat)
+        return {}
+
+    trial_dir = tmp_path / "job" / "trial-000"
+    outcome = await run_adapted_trial(FIXTURE, trial_dir, complete_fn,
+                                      params={"mode": "inf_complete"}, timeout_sec=20.0,
+                                      stop_wait_sec=0.3)
+    assert calls == [] and (outcome.status, outcome.fault) == ("error", "env")
+    assert "protocol error" in outcome.reason
+    assert not (trial_dir / "seats").exists()
+
+
+async def test_completed_outcome_needs_a_clean_child_exit(tmp_path: Path) -> None:
+    from loop.adapter import run_adapted_trial
+
+    dirty = await run_adapted_trial(FIXTURE, tmp_path / "j1" / "t", params={"mode": "dirty_exit"})
+    assert (dirty.status, dirty.fault) == ("error", "env") and "status 3" in dirty.reason
+    assert read_result(tmp_path / "j1" / "t") == dirty
+
+    linger = await asyncio.wait_for(run_adapted_trial(
+        FIXTURE, tmp_path / "j2" / "t", params={"mode": "linger"}, stop_wait_sec=0.4), timeout=30)
+    assert (linger.status, linger.fault) == ("error", "env")
+    assert "did not exit cleanly" in linger.reason
+
+    ok = await run_adapted_trial(FIXTURE, tmp_path / "j3" / "t", params={"mode": "no_outcome"})
+    assert ok.reason == "child sent no outcome"  # unchanged: only `completed` is gated
+
+
+async def test_teardown_cannot_hang_on_a_grandchild_that_holds_the_pipes(tmp_path: Path) -> None:
+    from loop.adapter import run_adapted_trial
+
+    pid_file = tmp_path / "holder.pid"
+    pids: list[int] = []
+    try:
+        outcome = await asyncio.wait_for(run_adapted_trial(
+            FIXTURE, tmp_path / "job" / "trial-000",
+            params={"mode": "pipe_holder", "pid_file": str(pid_file), "stay": True},
+            timeout_sec=30.0, stop_wait_sec=0.3), timeout=20)
+        pids = [int(pid_file.read_text())]
+        assert (outcome.status, outcome.fault) == ("error", "env")  # lingered: not clean
+    finally:
+        pids = pids or ([int(pid_file.read_text())] if pid_file.exists() else [])
+        _kill_all(pids)
