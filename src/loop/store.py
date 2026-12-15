@@ -29,8 +29,8 @@ STATE_FILE = "state.json"
 _STATE_KEYS = ("contract", "params", "seed", "env_state")
 
 
-def _dumps(obj: Any) -> str:
-    return json.dumps(obj, sort_keys=True, allow_nan=False, separators=(",", ":"))
+def _dumps(obj: Any, sort: bool = True) -> str:
+    return json.dumps(obj, sort_keys=sort, allow_nan=False, separators=(",", ":"))
 
 
 class EventWriter:
@@ -72,9 +72,9 @@ def read_events(path: Path) -> list[Event]:
         raise ValueError(f"{path}: line is not a loop event ({exc})") from exc
 
 
-def write_json(path: Path, obj: Any) -> None:
+def write_json(path: Path, obj: Any, sort: bool = True) -> None:
     """Write `obj` atomically: temp file in the same directory, fsync, `os.replace`."""
-    text = _dumps(obj)  # serialize fully before touching the disk
+    text = _dumps(obj, sort)  # serialize fully before touching the disk
     tmp = path.with_name(f"{path.name}.tmp")
     try:
         with open(tmp, "w", encoding="utf-8") as f:
@@ -94,11 +94,12 @@ def write_json(path: Path, obj: Any) -> None:
 
 def write_result(trial_dir: Path, outcome: Outcome,
                  provenance: dict[str, Any] | None = None) -> None:
-    """Seal the trial: outcome, provenance, files left behind; the last write into `trial_dir`."""
+    """Seal the trial: outcome, provenance, files left behind; the last write into `trial_dir`.
+    Unsorted keys, so the contract's metric order survives the seal."""
     artifacts = sorted(p.relative_to(trial_dir).as_posix() for p in trial_dir.rglob("*")
                        if p.is_file() and not p.name.startswith(RESULT_FILE))
     write_json(trial_dir / RESULT_FILE, {**dataclasses.asdict(outcome), "artifacts": artifacts,
-                                         "provenance": provenance or {}})
+                                         "provenance": provenance or {}}, sort=False)
 
 
 def read_result(trial_dir: Path) -> Outcome | None:
@@ -140,13 +141,16 @@ def trial_view(trial_dir: Path, lens: str) -> dict[str, Any]:
     events = read_events(trial_dir / EVENTS_FILE) if (trial_dir / EVENTS_FILE).is_file() else []
     if lens != "kernel":
         events = redact(events, lens)
-    calls = {p.parent.name: read_jsonl(p) for p in sorted(trial_dir.glob("seats/*/calls.jsonl"))
-             if lens in ("kernel", f"seat:{p.parent.name}")}
+    logs = [p for p in sorted(trial_dir.glob("seats/*/*")) if not p.is_symlink()
+            and lens in ("kernel", f"seat:{p.parent.name}")]  # a seat's logs: it or kernel only
+    calls = {p.parent.name: read_jsonl(p) for p in logs if p.name == "calls.jsonl"}
+    stdout = {p.parent.name: p.read_text(encoding="utf-8", errors="replace").splitlines()[-2000:]
+              for p in logs if p.name == "stdout.log"}
     result = read_result(trial_dir)
     if result is not None:
         result = dataclasses.asdict(result) if lens == "kernel" else result.public()
     view = {"trial_id": trial_dir.name, "result": result,
-            "events": [e.to_dict() for e in events], "calls": calls}
+            "events": [e.to_dict() for e in events], "calls": calls, "stdout": stdout}
     return view if lens == "kernel" else json.loads(scrub_tokens(json.dumps(view)))
 
 

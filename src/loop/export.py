@@ -7,17 +7,26 @@ are embedded only for the matching `seat:<id>`. Neither ever writes inside `runs
 
 from __future__ import annotations
 
+import functools
 import html
 import importlib.resources
+import io
+import itertools
 import json
 import math
 import os
 import re
+import shutil
 import statistics
+import sys
 import tempfile
+import textwrap
 from collections import Counter
 from pathlib import Path
 from typing import Any
+
+from rich.console import Console
+from rich.text import Text
 
 from loop import __version__
 from loop.core import Event, redact, scrub_tokens
@@ -207,7 +216,7 @@ def _viewer_template() -> str:
 
 def _inert_json(obj: Any) -> str:
     """JSON safe inside a `<script>` block: no `<`, `>` or `&` survives to end or open a tag."""
-    text = json.dumps(obj, sort_keys=True, allow_nan=False)
+    text = json.dumps(obj, allow_nan=False)  # no sort_keys: the contract's metric order stays
     return text.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
 
 
@@ -219,7 +228,8 @@ def render_html(target: Path, lens: str = "public") -> str:
     for trial_dir in dirs:
         events, outcome = _view(trial_dir, lens)
         entry: dict[str, Any] = {
-            "trial_id": trial_dir.name, "outcome": outcome, "events": [
+            "trial_id": trial_dir.name, "outcome": outcome,
+            "metric_order": list((outcome or {}).get("metrics") or {}), "events": [
                 {"seq": e.seq, "kind": e.kind, "seat": e.seat, "ts": e.ts, "data": e.data,
                  "private": e.vis != "public"} for e in events]}
         if seat_id is not None:
@@ -234,23 +244,41 @@ def render_html(target: Path, lens: str = "public") -> str:
 
 
 # ------------------------------------------------ terminal formatting (human + AI)
+# Every line is a Rich `Text` of `clean()`ed strings (never markup; `markup=False`), so event
+# text can neither inject styles nor drive the terminal; ANSI only when `color` (TTY, no NO_COLOR).
 
-_ANSI = {"dim": "\x1b[2m", "bold": "\x1b[1m", "cyan": "\x1b[36m", "green": "\x1b[32m",
-         "yellow": "\x1b[33m", "red": "\x1b[31m", "reset": "\x1b[0m"}
+_TONE = {**dict.fromkeys(("error", "fault", "failed", "crash", "timeout"), "red"),
+         **dict.fromkeys(("rejected", "reject", "collapse", "void", "illegal"), "yellow"),
+         **dict.fromkeys(("trade", "settle", "settled", "end", "win", "deal", "cleared",
+                          "receipt", "completed"), "green")}
+_ACTOR_KEYS = ("seat", "by", "from", "player")
+_TAG_KEYS = ("template", "type", "kind")
+_FLAT_KEYS = frozenset({"payload", "content", "fields", "args", "params"})
+_INVARIANT = re.compile(r"(?:^|_)(?:conserved|solvent|valid|ok|balanced|consistent)$")
+_VIOLATION = re.compile(r"(?:^|_)(?:violations?|conservation_error)$")
+_SEAT_KEY = re.compile(r"^(.+?)_((?:seat|player|agent|firm|worker)_?\d+)$")
+_USAGE = (("input_tokens", "input_tokens"), ("cache_read_tokens", "cache_read_input_tokens"),
+          ("cache_write_tokens", "cache_creation_input_tokens"), ("output_tokens", "output_tokens"))
+_CONTROL = re.compile("[\x00-\x1f\x7f-\x9f  ]")
+_NAMED = {"\n": "\\n", "\r": "\\r", "\t": "\\t"}
 
 
 def use_color() -> bool:
-    import sys
-
     return sys.stdout.isatty() and not os.environ.get("NO_COLOR")
 
 
-def _paint(text: str, style: str, color: bool) -> str:
-    return f"{_ANSI[style]}{text}{_ANSI['reset']}" if color and style in _ANSI else text
+def _width() -> int:
+    return max(40, shutil.get_terminal_size((100, 24)).columns)
 
 
-_CONTROL = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029]")
-_NAMED = {"\n": "\\n", "\r": "\\r", "\t": "\\t"}
+def _render(rows: list[Any], color: bool, width: int | None = None) -> list[str]:
+    """Rich renderables as lines: ANSI only when `color`, never markup, emoji or highlighting."""
+    buf = io.StringIO()
+    con = Console(file=buf, width=width or _width(), color_system="standard" if color else None,
+                  force_terminal=color, markup=False, highlight=False, emoji=False)
+    for row in rows:
+        con.print(row, soft_wrap=isinstance(row, Text))
+    return [line.rstrip() for line in buf.getvalue().splitlines()]
 
 
 def clean(text: Any) -> str:
@@ -259,87 +287,351 @@ def clean(text: Any) -> str:
     return _CONTROL.sub(lambda m: _NAMED.get(m[0], f"\\x{ord(m[0]):02x}"), str(text))
 
 
+def _num(val: float) -> str:
+    return f"{val:.4g}" if abs(val) < 1e4 else f"{val:.0f}"
+
+
+def _pair(val: Any) -> str | None:
+    """An `[actor, number]` pair (an order book's best bid) as `seat_1@15`."""
+    if (isinstance(val, list) and len(val) == 2 and isinstance(val[0], str)
+            and isinstance(val[1], int | float) and not isinstance(val[1], bool)):
+        return f"{clean(val[0])}@{_short(val[1])}"
+    return None
+
+
+def _parts(val: dict[str, Any] | list[Any], limit: int) -> list[str]:
+    """A container's items: `10×trader` for a uniform map, `k:v` pairs, nested ones braced."""
+    def nest(v: Any) -> str:
+        if not isinstance(v, dict | list):
+            return _short(v, limit)
+        return _pair(v) or "{["[isinstance(v, list)] + _short(v, limit) + "}]"[isinstance(v, list)]
+    if isinstance(val, list):
+        return [pair] if (pair := _pair(val)) else [nest(v) for v in val]
+    vals = list(val.values())
+    if len(vals) >= 3 and all(v == vals[0] for v in vals) and not isinstance(vals[0], dict | list):
+        return [f"{len(vals)}×{_short(vals[0], limit)}"]
+    return [f"{clean(k)}:{nest(v)}" for k, v in val.items()]
+
+
 def _short(val: Any, limit: int = 64) -> str:
+    """One value, compact; nested data is cut at item boundaries (`…+3`), never mid-token."""
     if isinstance(val, bool) or val is None:
         return str(val).lower()
-    if isinstance(val, float):
-        return f"{val:.4g}"
-    if isinstance(val, int):
-        return str(val)
-    raw = val if isinstance(val, str) else json.dumps(val, sort_keys=True, separators=(",", ":"))
-    raw = clean(raw)
-    return raw if len(raw) <= limit else raw[:limit - 3] + "..."
+    if isinstance(val, int | float):
+        return _num(val) if isinstance(val, float) else str(val)
+    if not isinstance(val, dict | list) or limit < 8:
+        text = clean(val) if not isinstance(val, dict | list) else "…"
+        return text if len(text) <= limit else text[:max(1, limit - 1)] + "…"
+    out, parts = "", _parts(val, max(8, limit // 2))
+    for i, part in enumerate(parts):
+        if out and len(out) + len(part) + 1 > limit:
+            return f"{out} …+{len(parts) - i}"
+        out = f"{out} {part}" if out else part
+    return out or ("[]" if isinstance(val, list) else "{}")
+
+
+def _items(data: dict[str, Any], drop: Any = (), limit: int = 64,
+           depth: int = 0) -> list[tuple[str, str]]:
+    """`(key, value)` items minus empties; wrappers flatten: `content={fields:{p:60},template:x}`
+    reads `x p=60`."""
+    out: list[tuple[str, str]] = []
+    for k, v in data.items():
+        if k in drop or v in ({}, [], ""):
+            continue
+        tkey = next((t for t in _TAG_KEYS if isinstance(v, dict) and isinstance(v.get(t), str)), "")
+        if isinstance(v, dict) and depth < 3 and (tkey or k in _FLAT_KEYS or (
+                len(v) == 1 and isinstance(next(iter(v.values())), dict))):
+            out += [("", clean(v[tkey]))] if tkey else []
+            out += _items(v, {tkey}, limit, depth + 1)
+        else:
+            out.append((clean(k), _short(v, limit)))
+    return out
+
+
+def _parts_of(kind: str, data: dict[str, Any], seat: str | None, drop: Any = (),
+              limit: int = 64) -> tuple[str | None, list[tuple[str, str]]]:
+    """(actor, items): the actor is `seat`, else `data.seat|by|from|player`, never repeated."""
+    actor = seat or next((v for k in _ACTOR_KEYS if isinstance(v := data.get(k), str) and v), None)
+    skip = {k for k in _ACTOR_KEYS if data.get(k) == actor} | set(drop) | (
+        {"metrics"} if kind == "trial.end" else set())  # the outcome already shows them
+    lead = []
+    if kind == "action":  # the kernel's action events: `order side=YES shares=5`
+        skip |= {"action_id", "name"}
+        lead = [("", clean(data.get("name", "?")))]
+    return actor, lead + _items(data, skip, limit)
+
+
+def _tone(kind: str) -> str:
+    """Colour by whole word (`trial.end` is green, `spend` is not)."""
+    return next((_TONE[w] for w in re.split(r"[^a-z]+", kind.lower()) if w in _TONE), "cyan")
+
+
+def _texts(items: list[tuple[str, str]]) -> list[Text]:
+    return [Text.assemble((f"{k}=", "dim"), v) if k else Text(v, style="bold") for k, v in items]
+
+
+def _event_row(kind: str, data: dict[str, Any], seat: str | None, seq: int | None, prefix: str,
+               drop: Any = (), limit: int = 64) -> tuple[Text, list[Text]]:
+    """A fixed-width head (`seq kind actor`) and the body's items."""
+    lead = f"[{clean(prefix)}] " if prefix else (f"  {seq:>4} " if seq is not None else "  ")
+    if kind == "tick":
+        awaiting = data.get("awaiting")
+        extra = f" · awaiting {len(awaiting)}" if isinstance(awaiting, list) else ""
+        return Text(f"{lead}── tick {clean(data.get('tick', '?'))}{extra} ──", style="dim"), []
+    actor, items = _parts_of(kind, data, seat, drop, limit)
+    return Text.assemble(lead, (f"{clean(kind):<16}", _tone(kind)), " ",
+                         (f"{clean(actor or ''):<8}", "bold"), " "), _texts(items)
+
+
+def _wrap(head: Text, items: list[Text], width: int) -> list[Text]:
+    """Pack items after `head`; continuation lines hang under the body, never at column 0."""
+    pad, lines, used = head.cell_len, [head.copy()], 0
+    room = max(20, width - pad)
+    for item in items:
+        cuts, at = [], 0
+        while len(item) - at > room:  # an over-long item breaks at its last space that fits
+            at = (item.plain.rfind(" ", at + 1, at + room) + 1) or at + room
+            cuts.append(at)
+        for chunk in item.divide(cuts):
+            if used and used + 1 + chunk.cell_len > room:
+                lines.append(Text(" " * pad))
+                used = 0
+            elif used:
+                lines[-1].append(" ")
+                used += 1
+            lines[-1].append_text(chunk)
+            used += chunk.cell_len
+    return lines
 
 
 def format_event_line(kind: str, data: dict[str, Any], *, seat: str | None = None,
                       seq: int | None = None, prefix: str = "", color: bool | None = None) -> str:
-    """Format one event cleanly for human or AI terminal reading (no noisy raw JSON wall)."""
-    c = use_color() if color is None else color
-    kind, seat, prefix = clean(kind), None if seat is None else clean(seat), clean(prefix)
-    head = f"[{prefix}] " if prefix else (f"  {seq:>4} " if seq is not None else "  ")
-    if kind == "tick":
-        awaiting = data.get("awaiting")
-        extra = f" · awaiting {len(awaiting)}" if isinstance(awaiting, list) else ""
-        return _paint(f"{head}── tick {data.get('tick', '?')}{extra} ──", "dim", c)
-    tone = ("red" if "error" in kind or "fault" in kind
-            else "yellow" if "reject" in kind or "collapse" in kind
-            else "green" if any(w in kind for w in ("trade", "settle", "end", "win", "deal"))
-            else "cyan")
-    who = f"{seat} " if seat else ""
-    pairs = " ".join(f"{clean(k)}={_short(v)}" for k, v in data.items()
-                     if not (k == "seat" and v == seat))
-    return f"{head}{_paint(kind, tone, c)} {_paint(who, 'bold', c)}{pairs}".rstrip()
+    """One event as one aligned terminal line (`loop run`'s live stream)."""
+    head, items = _event_row(kind, data, seat, seq, prefix)
+    return _render([head + Text(" ").join(items)], use_color() if color is None else color)[0]
 
 
-def format_metrics_lines(metrics: dict[str, Any], *, color: bool | None = None) -> list[str]:
-    """Render trial metrics as compact aligned rows (3 columns per line)."""
+def _runs(events: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    """Consecutive events of one kind and key shape (each tick stands alone)."""
+    return [list(run) for _, run in itertools.groupby(events, lambda e: (
+        e["kind"], tuple(sorted(e["data"])), e["seq"] if e["kind"] == "tick" else 0))]
+
+
+def _burst(run: list[dict[str, Any]]) -> tuple[Text, list[Text]]:
+    """3+ same-shape events as one row: shared items once, then `actor value` per event."""
+    rows = [_parts_of(e["kind"], e["data"], e.get("seat"), limit=120) for e in run]
+    common = [it for it in rows[0][1] if all(it in items for _, items in rows)]
+    varying = [[it for it in items if it not in common] for _, items in rows]
+    keys = {k for v in varying for k, _ in v}
+    single = len(keys) == 1 and all(len(v) == 1 for v in varying)
+    each = [Text.assemble((f"{clean(actor)} " if actor else "", "bold"), " ".join(
+        v if single else f"{k}={v}" if k else v for k, v in its) or "·", (" ·", "dim"))
+            for (actor, _), its in zip(rows, varying, strict=True)]
+    each[-1].right_crop(2)
+    kind = run[0]["kind"]
+    return Text.assemble(f"  {run[0]['seq']:>4} ", (f"{clean(kind):<16}", _tone(kind)), " ", (
+        f"×{len(run):<7}", "bold"), " "), _texts(common) + (
+        [Text(f"{keys.pop()}:", style="dim")] if single else []) + each
+
+
+def _repeats(prev: dict[str, Any] | None, data: dict[str, Any]) -> set[str]:
+    """Keys a snapshot repeats from its last same-kind event, if one is nested (an order book)."""
+    same = {k for k, v in data.items() if prev and k in prev and prev[k] == v}
+    return same if any(isinstance(data[k], dict | list) and data[k] for k in same) else set()
+
+
+def format_events(events: list[dict[str, Any]], *, color: bool = False,
+                  width: int | None = None) -> list[str]:
+    """`loop inspect`'s event stream: bursts folded, repeated snapshots reduced to the diff."""
+    w, rows, last = width or _width(), [], {}
+    for run in _runs(events):
+        if len(run) >= 3:
+            rows += _wrap(*_burst(run), w)
+            continue
+        for e in run:
+            key = (e["kind"], e.get("seat"))
+            same = _repeats(last.get(key), e["data"]) if e["kind"] != "tick" else set()
+            last[key] = e["data"]
+            head, items = _event_row(e["kind"], e["data"], e.get("seat"), e["seq"], "", same, 120)
+            note = "(unchanged)" if same and len(same) == len(e["data"]) else f"(+{len(same)} same)"
+            rows += _wrap(head, items + ([Text(note, style="dim")] if same else []), w)
+    return _render(rows, color, w)
+
+
+def _split_metrics(metrics: dict[str, Any]) -> tuple[dict[str, bool], dict[str, Any], dict]:
+    """(invariants -> ok, seat-indexed groups by prefix, the rest), in the contract's order."""
+    inv, seats, rest = {}, {}, {}
+    for k, v in metrics.items():
+        num = isinstance(v, int | float) and not isinstance(v, bool)
+        if num and _VIOLATION.search(k):
+            inv[k] = v == 0
+        elif _INVARIANT.search(k) and isinstance(v, int | float) and v in (0, 1):
+            inv[k] = bool(v)
+        elif num and (m := _SEAT_KEY.match(k)):
+            seats.setdefault(m[1], {})[m[2]] = v
+        else:
+            rest[k] = v
+    return inv, seats, rest
+
+
+def _grid(metrics: dict[str, Any], width: int) -> list[Text]:
+    """Aligned `key value` cells, as many per row as fit `width` (never a wrapped row)."""
+    cells = [(clean(k), _short(v, 24), isinstance(v, int | float) and v < 0)
+             for k, v in metrics.items()]
+    if not cells:
+        return []
+    kw, vw = min(max(len(k) for k, _, _ in cells), 30), max(len(v) for _, v, _ in cells)
+    cols, rows = max(1, (width + 1) // (kw + vw + 4)), []
+    for i in range(0, len(cells), cols):
+        line = Text("  ")
+        for k, v, neg in cells[i:i + cols]:
+            line.append(f"{k if len(k) <= kw else k[:kw - 1] + '…':<{kw}} ", "dim")
+            line.append(f"{v:>{vw}}   ", "red" if neg else "bold")
+        rows.append(line)
+    return rows
+
+
+def format_metrics_lines(metrics: dict[str, Any], *, color: bool | None = None,
+                         width: int | None = None) -> list[str]:
+    """Metrics in contract order: invariants ✓/✗, ranked seat standings, a width-fit grid."""
     if not metrics:
         return []
-    c = use_color() if color is None else color
-    items = [f"{clean(k)}={_short(v, 28)}" for k, v in sorted(metrics.items())]
-    width = min(max(len(x) for x in items) + 2, 34)
-    rows = ["  " + "".join(cell.ljust(width) for cell in items[i:i + 3]).rstrip()
-            for i in range(0, len(items), 3)]
-    return [_paint("  metrics:", "bold", c), *rows]
+    w = width or _width()
+    inv, seats, rest = _split_metrics(metrics)
+    rows: list[Text] = [Text("  metrics:", style="bold")]
+    if bad := [k for k, ok in inv.items() if not ok]:
+        rows.append(Text(f"  ✗ invariants {len(inv) - len(bad)}/{len(inv)}: " + " ".join(
+            f"{clean(k)}={_short(metrics[k])}" for k in bad), style="bold red"))
+    elif inv:
+        rows.append(Text(f"  ✓ invariants {len(inv)}/{len(inv)} ({', '.join(map(clean, inv))})",
+                         style="green"))
+    for prefix, vals in seats.items():
+        ranked = sorted(vals.items(), key=lambda kv: -kv[1])
+        rows += _wrap(Text(f"  {clean(prefix)}: ", style="bold"), [Text.assemble(
+            f"{clean(s)} ", (("+" if v > 0 else "") + _short(v), "green" if v > 0 else "red"
+                             if v < 0 else "")) for s, v in ranked], w)
+    return _render(rows + _grid(rest, w), use_color() if color is None else color, w)
+
+
+def _token_totals(rows: list[dict[str, Any]]) -> dict[str, int]:
+    return {k: sum(int(r.get(k) or 0) for r in rows)
+            for k in ("prompt_tokens", "completion_tokens", "cached_tokens")}
 
 
 def format_calls_lines(calls: dict[str, list[dict[str, Any]]], *, color: bool = False) -> list[str]:
     """Render per-seat LLM call totals plus compact turn digests."""
-    lines: list[str] = []
-    for seat_id, rows in sorted(calls.items()):
-        pt = sum(int(r.get("prompt_tokens") or 0) for r in rows)
-        ct = sum(int(r.get("completion_tokens") or 0) for r in rows)
-        cached = sum(int(r.get("cached_tokens") or 0) for r in rows)
+    rows: list[Text] = []
+    for seat_id, seat_calls in sorted(calls.items()):
+        pt, ct, cached = _token_totals(seat_calls).values()
         pct = f" ({round(100 * cached / pt)}% cached)" if pt and cached else ""
         tok = f" · {pt} in{pct}, {ct} out" if (pt or ct) else ""
-        seat_id = clean(seat_id)
-        lines.append(_paint(f"  {seat_id}: {len(rows)} model call(s){tok}", "bold", color))
-        for idx, row in enumerate(rows[:12], 1):
+        rows.append(Text(f"  {clean(seat_id)}: {len(seat_calls)} model call(s){tok}", "bold"))
+        for idx, row in enumerate(seat_calls[:12], 1):
             note = row.get("reasoning") or row.get("thinking") or row.get("text") or ""
             first = str(note).strip().splitlines()[0] if str(note).strip() else ""
             snippet = f" — {_short(first, 72)}" if first else ""
-            line = f"    #{idx} {clean(row.get('model', ''))}{snippet}".rstrip()
-            lines.append(_paint(line, "dim", color))
-        if len(rows) > 12:
-            tail = f"    ... +{len(rows) - 12} more in seats/{seat_id}/calls.jsonl"
-            lines.append(_paint(tail, "dim", color))
-    return lines
+            rows.append(Text(f"    #{idx} {clean(row.get('model', ''))}{snippet}".rstrip(), "dim"))
+        if len(seat_calls) > 12:
+            rows.append(Text(f"    ... +{len(seat_calls) - 12} more in "
+                             f"seats/{clean(seat_id)}/calls.jsonl", "dim"))
+    return _render(rows, color)
+
+
+def _blocks(obj: dict[str, Any]) -> list[dict[str, Any]]:
+    msg = obj.get("message") if obj.get("type") == "assistant" else None
+    content = msg.get("content") if isinstance(msg, dict) else None
+    return [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
+
+
+def stream_digest(lines: list[str]) -> dict[str, Any]:
+    """A seat's `stdout.log` (claude-code stream-json): turns, tools, tokens, cost, stop, last."""
+    tools, kinds, turns, last, plain, res = Counter(), Counter(), set(), "", "", {}
+    for line in lines:
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            obj = None
+        if not isinstance(obj, dict):
+            plain = str(line).strip() or plain
+            continue
+        res = obj if obj.get("type") == "result" else res
+        for b in (blocks := _blocks(obj)):
+            kinds[b.get("type")] += 1
+            tools.update([re.sub(r"^mcp__[^_]+__", "", str(b.get("name")))] * (
+                b.get("type") == "tool_use"))
+            last = str(b.get("text") or "").strip() or last
+        if blocks:
+            turns.add(str(obj["message"].get("id") or f"#{len(turns)}"))
+    usage = res.get("usage") if isinstance(res.get("usage"), dict) else {}
+    digest = {"lines": len(lines), "turns": len(turns), "tool_calls": sum(tools.values()),
+              "tools": dict(tools.most_common()), "thoughts": kinds["thinking"],
+              "messages": kinds["text"], **{k: usage.get(u) for k, u in _USAGE},
+              "cost_usd": res.get("total_cost_usd"), "duration_ms": res.get("duration_ms"),
+              "stop": res.get("subtype"), "stop_reason": res.get("stop_reason"),
+              "last": (last or str(res.get("result") or "") or plain)[:240]}
+    return {k: v for k, v in digest.items() if v not in (None, {}, "")}
+
+
+def _usage_bits(d: dict[str, Any]) -> list[str]:
+    def k(n: Any) -> str:
+        return f"{n / 1000:.1f}k" if isinstance(n, int | float) and n >= 1000 else clean(n)
+    bits = [f"{k(d[key])} {key[:-7].replace('_', '-')}" for key, _ in _USAGE if key in d]
+    if isinstance(cost := d.get("cost_usd"), int | float):
+        bits.append(f"${cost:.4f}")
+    if isinstance(ms := d.get("duration_ms"), int | float):
+        bits.append(f"{ms / 1000:.1f}s")
+    return bits + [f"stop: {clean(d[key])}" for key in ("stop", "stop_reason") if key in d]
+
+
+def format_agent_lines(stdout: dict[str, list[str]], *, color: bool = False) -> list[str]:
+    """Each seat's `stdout.log` digest (claude-code / exec seats): turns, tools, tokens, cost."""
+    rows: list[Text] = []
+    for seat_id, lines in sorted(stdout.items()):
+        d = stream_digest(lines)
+        tools = ", ".join(f"{clean(k)}×{n}" for k, n in d.get("tools", {}).items())
+        rows.append(Text(f"  {clean(seat_id)} agent: " + (
+            f"{d['turns']} turns · {d.get('tool_calls', 0)} tool calls"
+            + (f" ({tools})" if tools else "") + f" · {d.get('thoughts', 0)} thoughts"
+            if d.get("turns") else f"{d['lines']} log lines"), style="bold"))
+        if bits := _usage_bits(d):
+            rows.append(Text("    " + " · ".join(bits), style="dim"))
+        if d.get("last"):
+            rows.append(Text(f"    last: {_short(d['last'], 110)}", style="dim"))
+    return _render(rows, color)
+
+
+def action_tally(events: list[dict[str, Any]]) -> dict[str, dict[str, int]]:
+    """Per seat: `action` counts by name and `name:variant` (the payload's first string)."""
+    out: dict[str, Counter[str]] = {}
+    for e in events:
+        if e["kind"] != "action" or not e.get("seat"):
+            continue
+        name, payload = str(e["data"].get("name", "?")), e["data"].get("payload")
+        variant = next((v for k, v in payload.items() if isinstance(v, str)
+                        and not k.endswith("id")), "") if isinstance(payload, dict) else ""
+        out.setdefault(e["seat"], Counter()).update([name] + [f"{name}:{variant}"] * bool(variant))
+    return {seat: dict(c) for seat, c in out.items()}
+
+
+def format_tally_lines(tally: dict[str, dict[str, int]]) -> list[str]:
+    """`    seat_0: order×6 (pass×6)` per seat."""
+    return ["  actions:", *(f"    {clean(seat)}: " + " ".join(
+        f"({clean(k.partition(':')[2])}×{n})" if ":" in k else f"{clean(k)}×{n}"
+        for k, n in counts.items()) for seat, counts in tally.items())] if tally else []
 
 
 def summarize_trial(view: dict[str, Any]) -> dict[str, Any]:
     """Compact machine-readable trial digest for AI agents (`loop inspect --summary --json`)."""
     r = view["result"] or {"status": "unsealed", "fault": None, "reason": "", "metrics": {}}
     counts = Counter(e["kind"] for e in view["events"])
-    calls_summary = {
-        seat: {"calls": len(rows),
-               "prompt_tokens": sum(int(c.get("prompt_tokens") or 0) for c in rows),
-               "completion_tokens": sum(int(c.get("completion_tokens") or 0) for c in rows),
-               "cached_tokens": sum(int(c.get("cached_tokens") or 0) for c in rows)}
-        for seat, rows in view["calls"].items()}
+    calls_summary = {seat: {"calls": len(rows), **_token_totals(rows)}
+                     for seat, rows in view["calls"].items()}
     return {"trial_id": view["trial_id"], "status": r.get("status"), "fault": r.get("fault"),
             "reason": r.get("reason") or "", "metrics": r.get("metrics") or {},
             "total_events": len(view["events"]), "ticks": counts.get("tick", 0),
-            "event_counts": dict(sorted(counts.items())), "calls": calls_summary}
+            "event_counts": dict(counts), "calls": calls_summary,
+            "actions": action_tally(view["events"]),
+            "agent": {s: stream_digest(lines) for s, lines in view.get("stdout", {}).items()}}
 
 
 def aggregate_metrics(trials: list[dict[str, Any]]) -> dict[str, Any]:
@@ -357,7 +649,7 @@ def aggregate_metrics(trials: list[dict[str, Any]]) -> dict[str, Any]:
             if isinstance(v, int | float) and not isinstance(v, bool) and math.isfinite(v):
                 cols.setdefault(k, []).append(float(v))
     stats = {k: {"mean": statistics.fmean(xs), "std": statistics.stdev(xs) if len(xs) > 1 else 0.0,
-                 "min": min(xs), "max": max(xs), "n": len(xs)} for k, xs in sorted(cols.items())}
+                 "min": min(xs), "max": max(xs), "n": len(xs)} for k, xs in cols.items()}
     done = sum(metrics_of(t)[0] == "completed" for t in trials)
     return {"trials": len(trials), "completed": done, "metrics": stats}
 
@@ -371,31 +663,54 @@ def format_aggregate_lines(agg: dict[str, Any]) -> list[str]:
     return lines
 
 
+def _trial_block(t: dict[str, Any], lens: str, summary: bool, raw: bool, c: bool) -> list[str]:
+    r = t["result"] or {"status": "unsealed"}
+    lines = [clean(f"{t['trial_id']}: {r['status']} ({lens} lens) {r.get('reason') or ''}"
+                   ).rstrip(), *format_metrics_lines(r.get("metrics") or {}, color=c)]
+    if summary:
+        counts = Counter(e["kind"] for e in t["events"])  # first-appearance (game) order
+        lines += _render(_wrap(Text("  events: "), [Text(f"{clean(k)}={v}")
+                                                    for k, v in counts.items()], _width()), c)
+        lines += format_tally_lines(action_tally(t["events"]))
+    elif raw:
+        lines.extend(f"  {e['seq']:>4} {clean(e['kind'])} "
+                     f"{json.dumps(e['data'], sort_keys=True)}" for e in t["events"])
+    else:
+        lines += format_events(t["events"], color=c)
+    return (lines + format_calls_lines(t["calls"], color=c)
+            + format_agent_lines(t.get("stdout") or {}, color=c))
+
+
 def render_inspect_text(trials: list[dict[str, Any]], lens: str, *, summary: bool = False,
                         raw: bool = False, color: bool | None = None) -> list[str]:
     """Render `loop inspect` human-readable output (preserving exact line-0 status contract)."""
     c = use_color() if color is None else color
-    lines: list[str] = []
-    for t in trials:
-        r = t["result"] or {"status": "unsealed"}
-        head = clean(f"{t['trial_id']}: {r['status']} ({lens} lens) "
-                     f"{r.get('reason') or ''}").rstrip()
-        lines.append(head)
-        lines.extend(format_metrics_lines(r.get("metrics") or {}, color=c))
-        if summary:
-            counts = Counter(e["kind"] for e in t["events"])
-            lines.append("  events: " + ", ".join(f"{clean(k)}={v}"
-                                                 for k, v in sorted(counts.items())))
-        elif raw:
-            lines.extend(f"  {e['seq']:>4} {clean(e['kind'])} "
-                         f"{json.dumps(e['data'], sort_keys=True)}" for e in t["events"])
-        else:
-            lines.extend(format_event_line(e["kind"], e["data"], seat=e.get("seat"),
-                                           seq=e["seq"], color=c) for e in t["events"])
-        lines.extend(format_calls_lines(t["calls"], color=c))
+    lines = [line for t in trials for line in _trial_block(t, lens, summary, raw, c)]
     if summary and len(trials) > 1:
         lines.extend(format_aggregate_lines(aggregate_metrics(trials)))
     return lines
+
+
+def print_kit(catalog: list[dict[str, Any]], py_seat: str, seat_source: str) -> None:
+    """`loop kit` on a TTY: a rule per helper, aligned options/hooks, highlighted snippets."""
+    from rich.rule import Rule
+    from rich.syntax import Syntax
+    from rich.table import Table
+
+    con = Console(markup=False, highlight=False, emoji=False)
+    code = functools.partial(Syntax, lexer="python", theme="ansi_dark", background_color="default")
+    for e in catalog:
+        con.print(Rule(Text(e["name"], style="bold cyan"), align="left"))
+        con.print(e["summary"], Text.assemble(("visibility: ", "dim"), e["visibility"]), sep="\n")
+        grid = Table.grid(padding=(0, 2))
+        for label, key in (("option", "options"), ("hook", "actions")):
+            for name, sig in e[key].items():  # `(self, s: 'X')` reads as `(s: X)`
+                sig = re.sub(r"'([^']*)'", r"\1", re.sub(r"\(self(, )?", "(", sig))
+                grid.add_row(Text(label, "dim"), Text(name, "bold"), Text(sig))
+        con.print(grid, code(e["snippet"].rstrip()), "", soft_wrap=True)  # code: no wrap/crop
+    head, _, body = py_seat.partition("\n    ")
+    con.print(Rule(Text("py= seats", style="bold cyan"), align="left"), " ".join(head.split()))
+    con.print(code(textwrap.dedent("    " + body) + "\n" + seat_source), soft_wrap=True)
 
 
 def write_out(text: str, output: Path | None, *sealed: Path) -> None:

@@ -381,13 +381,15 @@ def _run_contract(path: Path, opts: RunOpts, *plan: Any) -> list[Outcome]:
     outcomes = asyncio.run(job)
     store.write_job_result(job_dir, {t.trial_id: o for t, o in zip(trials, outcomes, strict=True)})
     if not opts.quiet:
-        from loop.export import clean, format_metrics_lines
+        from loop import export as ex
         for trial, o in zip(trials, outcomes, strict=True):
             fault = f" fault={o.fault}" if o.fault else ""
             _say(f"{trial.trial_id}: {o.status}{fault} (seed={trial.seed}) "
-                 f"{clean(o.public()['reason'])}".rstrip())
-            for line in format_metrics_lines(o.public().get("metrics") or {}):
-                _say(line)
+                 f"{ex.clean(o.public()['reason'])}".rstrip())
+        rows = [{"result": o.public()} for o in outcomes]  # one trial: its grid; many: aggregate
+        for line in (ex.format_metrics_lines(rows[0]["result"]["metrics"]) if len(rows) == 1
+                     else ex.format_aggregate_lines(ex.aggregate_metrics(rows))):
+            _say(line)
         lens = "kernel" if any(o.status == "error" for o in outcomes) else "public"
         _say(f"Next: loop inspect {job_dir.name} --lens {lens}")
         _say(f"View: loop view {job_dir.name} --open")
@@ -511,6 +513,9 @@ def kit(as_json: AsJson = False) -> None:
     from loop.kit import kit_catalog  # lazy: pulls in pydantic
     if as_json:
         return typer.echo(json.dumps(kit_catalog()))
+    if sys.stdout.isatty():  # piped output below stays plain, copyable and verbatim
+        from loop.export import print_kit
+        return print_kit(kit_catalog(), PY_SEAT, getsource(random_seat))
     for e in kit_catalog():
         rows = [f"{e['name']}: {e['summary']}\n  visibility: {e['visibility']}",
                 *(f"  {t[:-1]} {k}: {v}" for t in ("options", "actions") for k, v in e[t].items())]
