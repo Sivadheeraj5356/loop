@@ -1,0 +1,10 @@
+{"data":{"contract":"sealed_bid","roles":{"seat_0":"bidder","seat_1":"bidder"},"seats":["seat_0","seat_1"]},"kind":"trial.start","seat":null,"seq":0,"ts":"2026-12-14T00:00:00Z","v":"loop-events/1","vis":"public"}
+{"data":{"branch":"","from_state":null,"params":{"rounds":1},"seed":42},"kind":"trial.meta","seat":null,"seq":1,"ts":"2026-12-14T00:00:00Z","v":"loop-events/1","vis":"kernel"}
+{"data":{"canary":"SECRET_VAL_S0","valuation":78},"kind":"private.valuation","seat":"seat_0","seq":2,"ts":"2026-12-14T00:00:00Z","v":"loop-events/1","vis":["seat_0"]}
+{"data":{"canary":"SECRET_VAL_S1","valuation":61},"kind":"private.valuation","seat":"seat_1","seq":3,"ts":"2026-12-14T00:00:00Z","v":"loop-events/1","vis":["seat_1"]}
+{"data":{"action_id":"t0:seat_0","name":"bid","payload":{"amount":65}},"kind":"action","seat":"seat_0","seq":4,"ts":"2026-12-14T00:00:01Z","v":"loop-events/1","vis":["seat_0"]}
+{"data":{"action_id":"t0:seat_1","name":"bid","payload":{"amount":50}},"kind":"action","seat":"seat_1","seq":5,"ts":"2026-12-14T00:00:01Z","v":"loop-events/1","vis":["seat_1"]}
+{"data":{"price":65,"winner":"seat_0"},"kind":"auction.cleared","seat":null,"seq":6,"ts":"2026-12-14T00:00:02Z","v":"loop-events/1","vis":"public"}
+{"data":{"name":"surplus","seat":"seat_0","value":13},"kind":"metric","seat":"seat_0","seq":7,"ts":"2026-12-14T00:00:02Z","v":"loop-events/1","vis":["seat_0"]}
+{"data":{"name":"winner","value":"seat_0"},"kind":"metric","seat":null,"seq":8,"ts":"2026-12-14T00:00:02Z","v":"loop-events/1","vis":"public"}
+{"data":{"fault":null,"metrics":{"winner":"seat_0"},"reason":"normal","status":"completed"},"kind":"trial.end","seat":null,"seq":9,"ts":"2026-12-14T00:00:02Z","v":"loop-events/1","vis":"public"}
