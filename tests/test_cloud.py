@@ -588,13 +588,18 @@ async def test_aws_cancellation_terminates_job_and_cleans_s3(
 
 # ------------------------------------------------------------ v0.2.1 worker env allowlist
 
-_FORWARDED = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY",
-              "HF_TOKEN", "OPENAI_BASE_URL", "AZURE_API_BASE", "LOOP_MCP_PUBLIC_URL")
+_FORWARDED = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "OPENAI_BASE_URL",
+              "OPENAI_ORG_ID", "GEMINI_API_KEY", "GOOGLE_API_KEY", "HF_TOKEN",
+              "HUGGINGFACE_HUB_TOKEN", "AZURE_API_KEY", "AZURE_API_BASE", "AZURE_API_VERSION",
+              "PERPLEXITYAI_API_KEY", "TOGETHERAI_API_KEY", "REPLICATE_API_TOKEN",
+              "VERTEXAI_PROJECT", "LOOP_MCP_PUBLIC_URL")
 _WITHHELD = ("STRIPE_API_KEY", "GITHUB_API_KEY", "DAYTONA_API_KEY", "MODAL_TOKEN_SECRET",
-             "AWS_SECRET_ACCESS_KEY", "LOOP_AWS_BUCKET", "LOOP_WORKER_PIP", "FOO_API_KEY")
+             "AWS_SECRET_ACCESS_KEY", "AZURE_STORAGE_SAS_URL", "AZURE_COSMOS_API_KEY",
+             "LOOP_AWS", "LOOP_AWS_BUCKET", "LOOP_WORKER", "LOOP_WORKER_PIP", "FOO_API_KEY")
 
 
 def test_worker_env_forwards_only_model_provider_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("LOOP_WORKER_ENV", raising=False)
     for key in _FORWARDED + _WITHHELD:
         monkeypatch.setenv(key, f"v-{key}")
     wenv = cloud._worker_env()

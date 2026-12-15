@@ -200,7 +200,7 @@ def make_harbor_seat(bridge: MCPBridge, *, agent: str, env: str, trial_dir: Path
 
 def _exec_argv(cmd: str) -> list[str]:
     """A literal file path (spaces and all) runs as-is, else shell-like words (never a shell)."""
-    if Path(cmd).is_file() or shutil.which(cmd):
+    if os.path.isfile(cmd) or shutil.which(cmd):
         return [cmd]
     try:
         argv = shlex.split(cmd)

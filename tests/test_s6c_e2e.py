@@ -582,10 +582,12 @@ def test_infra_failure_points_first_time_users_at_the_kernel_lens_and_job_log(
     assert proc.returncode == 1 and "Traceback" not in proc.stderr
     job = _jobs(tmp_path)[0].name
     assert "fault=infra" in proc.stdout and "ANTHROPIC_API_KEY" not in proc.stdout  # public
-    assert f"Next: loop inspect {job} --lens kernel" in proc.stdout
-    assert f"runs/{job}/job.log" in proc.stdout
+    assert f"Next: loop inspect {job} --lens kernel\n" in proc.stdout
+    assert f"Log:  runs/{job}/job.log" in proc.stdout
     kernel = _ok(tmp_path, "inspect", job, "--lens", "kernel").stdout.splitlines()[0]
     assert "missing ANTHROPIC_API_KEY" in kernel  # following the hint finds the real cause
+    for safe_lens in ("public", "seat:seat_0"):
+        assert "ANTHROPIC_API_KEY" not in _ok(tmp_path, "inspect", job, "--lens", safe_lens).stdout
     assert "missing ANTHROPIC_API_KEY" in (tmp_path / "runs" / job / "job.log").read_text()
     ok = _ok(tmp_path, "run", str(SEALED_BID), *RANDOM)
     assert f"Next: loop inspect {_jobs(tmp_path)[-1].name} --lens public" in ok.stdout

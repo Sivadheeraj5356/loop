@@ -503,6 +503,18 @@ async def test_exec_spec_rejects_empty_and_malformed_commands(tmp_path: Path, cm
             make_seat(f"exec:{cmd}", bridge, trial_dir=tmp_path)
 
 
+async def test_exec_spec_handles_long_multi_arg_commands_without_enametoolong(
+        tmp_path: Path) -> None:
+    from loop.harbor import make_seat
+    from loop.mcp import MCPBridge
+
+    long_arg = "x" * 320  # >255 bytes without '/': Path.is_file() raised ENAMETOOLONG on Py 3.12
+    cmd = f"{shlex.quote(sys.executable)} -c 'print({long_arg!r})'"
+    async with MCPBridge() as bridge:
+        runner = make_seat(f"exec:{cmd}", bridge, trial_dir=tmp_path)
+    assert callable(runner)
+
+
 # --------------------------------------------------------------------- doctor_harbor
 
 

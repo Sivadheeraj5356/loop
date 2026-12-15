@@ -358,9 +358,10 @@ def _run_contract(path: Path, opts: RunOpts, *plan: Any) -> list[Outcome]:
         for trial, o in zip(trials, outcomes, strict=True):
             fault = f" fault={o.fault}" if o.fault else ""
             typer.echo(f"{trial.trial_id}: {o.status}{fault} {o.public()['reason']}".rstrip())
-        infra = any(o.fault == "infra" for o in outcomes)  # public reasons hide the real cause
-        hint = f"kernel  # or see {job_dir}/job.log" if infra else "public"
-        typer.echo(f"Next: loop inspect {job_dir.name} --lens {hint}")
+        lens = "kernel" if any(o.status == "error" for o in outcomes) else "public"
+        typer.echo(f"Next: loop inspect {job_dir.name} --lens {lens}")
+        if any(o.fault == "infra" for o in outcomes):
+            typer.echo(f"Log:  {job_dir}/job.log")
     return outcomes
 
 

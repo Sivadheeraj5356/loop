@@ -34,7 +34,7 @@ loop export atif latest -o trajectory.json
 
 # Pause mid-game at tick 1 (writes state.json), then branch 4 trials from the saved state
 loop run ./my-auction -s 2@policy:random --seed 1 --stop-at tick=1
-loop run ./my-auction -s 2@policy:random --from "$(ls -d runs/*/trial-000 | tail -1)" -n 4
+loop run ./my-auction -s 2@policy:random --from "$(ls -d runs/*/trial-000/state.json | tail -1)" -n 4
 
 # Play a seat yourself (type e.g. {"amount": 3} at each prompt; Ctrl-D leaves)
 loop run ./my-auction -s 1@human -s 1@policy:random
@@ -56,7 +56,7 @@ loop run examples/sealed_bid.py -s 1@human -s 1@policy:random
 loop run examples/bazaar.py -s 1@anthropic/claude-opus-4-6 -s 1@openai/gpt-5.2 --swap buyer,seller --cloud modal --n-concurrent 10
 ```
 
-Cloud workers receive only model-provider keys (`ANTHROPIC_*`, `OPENAI_*`, `GEMINI_*`, `GOOGLE_API_KEY`, `HF_TOKEN`, ...) and `LOOP_*` settings; forward anything else explicitly with `LOOP_WORKER_ENV=MY_CUSTOM_API_KEY,OTHER_VAR`.
+Cloud workers receive only allowlisted model-provider API keys/endpoints (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `AZURE_API_KEY`/`BASE`/`VERSION`, `HF_TOKEN`, ...) and non-control-plane `LOOP_*` settings; forward anything else explicitly with `LOOP_WORKER_ENV=MY_CUSTOM_API_KEY,OTHER_VAR`.
 
 ## Commands
 

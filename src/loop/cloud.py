@@ -29,10 +29,13 @@ REMOTE_ROOT = "/tmp/loop"  # each worker is its own sandbox, so fixed paths neve
 REMOTE_BUNDLE, REMOTE_TRIAL_TGZ = "/tmp/loop-bundle.tgz", "/tmp/loop-trial.tgz"
 WORKER_TIMEOUT_SEC, POLL_SEC, _DONE = 3600, 5.0, ("SUCCEEDED", "FAILED")  # POLL_SEC: AWS Batch
 _TRIAL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")  # one safe path component
-_WORKER_ENV = re.compile(  # model-provider keys/endpoints + LOOP_*; never DAYTONA_/AWS_/STRIPE_...
-    r"LOOP_(?!AWS_|WORKER_)\w+|GOOGLE_API_KEY|HF_TOKEN|(ANTHROPIC|OPENAI|GEMINI|DEEPSEEK|XAI"
-    r"|TOGETHER|GROQ|MISTRAL|COHERE|OPENROUTER|FIREWORKS|PERPLEXITY|REPLICATE|AZURE|VERTEXAI"
-    r"|BEDROCK|HUGGINGFACE|LITELLM)_(\w+_)?(API_KEY|BASE|URL|ENDPOINT)")
+_WORKER_ENV = re.compile(  # allowlisted model-provider keys/endpoints + non-control LOOP_*
+    r"LOOP_(?!AWS(?:_|$)|WORKER(?:_|$))\w+|GOOGLE_API_KEY|HF_TOKEN|HUGGINGFACE_HUB_TOKEN"
+    r"|ANTHROPIC_AUTH_TOKEN|REPLICATE_API_TOKEN|OPENAI_(ORG_ID|PROJECT|API_VERSION)"
+    r"|AZURE_(OPENAI_)?API_(KEY|BASE|VERSION)|AZURE_OPENAI_ENDPOINT|VERTEXAI_(PROJECT|LOCATION)"
+    r"|(ANTHROPIC|OPENAI|GEMINI|DEEPSEEK|XAI|TOGETHER|TOGETHERAI|GROQ|MISTRAL|COHERE|OPENROUTER"
+    r"|FIREWORKS|PERPLEXITY|PERPLEXITYAI|CEREBRAS|NVIDIA_NIM|REPLICATE|HUGGINGFACE|LITELLM)"
+    r"_(API_KEY|BASE_URL|API_BASE|API_URL|ENDPOINT)")
 WorkerFn = Callable[[dict[str, Any], Path], Awaitable[None]]
 
 
@@ -138,7 +141,7 @@ def _setting(key: str, default: str | None = None) -> str:
 
 
 def _worker_env() -> dict[str, str]:  # allowlisted + `LOOP_WORKER_ENV=A,B` opt-ins only
-    opt_in = {n.strip() for n in os.environ.get("LOOP_WORKER_ENV", "").split(",")}
+    opt_in = {n.strip() for n in os.environ.get("LOOP_WORKER_ENV", "").split(",") if n.strip()}
     return {k: v for k, v in os.environ.items() if _WORKER_ENV.fullmatch(k) or k in opt_in}
 
 
