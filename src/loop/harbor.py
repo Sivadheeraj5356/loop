@@ -1,9 +1,4 @@
-"""Out-of-process seats that reach the trial through an `MCPBridge` capability URL: a sandboxed
-Harbor trial (driven only through the `harbor` CLI, never imported) or a local argv (`exec:`).
-
-Either way the child runs in its own session, its output is kept only token-scrubbed, and
-nothing it started outlives the seat.
-"""
+"""Out-of-process MCP seats: Harbor CLI sandboxes (never `import harbor`) and local `exec:`."""
 
 from __future__ import annotations
 
@@ -24,7 +19,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from loop.core import ActionAck, ActionPort, InfraError, ObsBatch, SeatRunner
+from loop.core import ActionPort, InfraError, SeatRunner
 from loop.mcp import INSTRUCTIONS, MCPBridge, scrub_file, scrub_tokens
 from loop.store import log_line
 
@@ -52,8 +47,7 @@ done
 
 
 def build_task_dir(mcp_url: str, instruction: str, *, parent: Path | None = None) -> Path:
-    """A fresh mode-0700 Harbor task whose one MCP server is `mcp_url`. It holds the raw
-    capability URL: the caller deletes it."""
+    """Create a mode-0700 Harbor task pointing at `mcp_url` (caller deletes it)."""
     task = Path(tempfile.mkdtemp(prefix="loop-task-", dir=parent))
     files = {"task.toml": f"{_TASK_TOML}url = {json.dumps(mcp_url)}\n",  # JSON string = TOML
              "instruction.md": f"{instruction}\n",
@@ -63,16 +57,15 @@ def build_task_dir(mcp_url: str, instruction: str, *, parent: Path | None = None
     for name, text in files.items():
         (task / name).parent.mkdir(exist_ok=True)
         (task / name).write_text(text, encoding="utf-8")
-    (task / "solution" / "solve.sh").chmod(0o700)
-    (task / "tests" / "test.sh").chmod(0o700)
+    for script in ("solution/solve.sh", "tests/test.sh"):
+        (task / script).chmod(0o700)
     return task
 
 
 def build_harbor_cmd(task_dir: Path, *, env: str, agent: str, trial_name: str, trials_dir: Path,
                      mcp_url: str, model: str | None = None,
                      harbor_bin: str = "harbor") -> list[str]:
-    """The `harbor trial start` argv (config and compose overlay are written into `task_dir`).
-    The capability URL is never in it: argv is readable by every local user."""
+    """Build `harbor trial start` argv; never puts the capability URL in `ps`-visible argv."""
     if env not in ENVS:
         raise ValueError(f"harbor env must be one of {ENVS}, got {env!r}")
     config = Path(task_dir) / "trial.config.json"
@@ -94,13 +87,11 @@ def build_harbor_cmd(task_dir: Path, *, env: str, agent: str, trial_name: str, t
 
 
 def _logger(trial_dir: Path, seat_id: str, url: str) -> Callable[[str], None]:
-    """Log a seat's lines to the job's `job.log` with `url` and its token scrubbed."""
+    """Append token-scrubbed seat lines to the job's `job.log`."""
     token = url.rsplit("/", 1)[1]
-
     def log(text: str) -> None:
-        clean = scrub_tokens(text).replace(token, "<REDACTED>")
-        log_line(trial_dir.parent, f"{trial_dir.name}/{seat_id}: {clean}")
-
+        log_line(trial_dir.parent, f"{trial_dir.name}/{seat_id}: "
+                 f"{scrub_tokens(text).replace(token, '<REDACTED>')}")
     return log
 
 
@@ -117,10 +108,7 @@ async def _pump(stream: asyncio.StreamReader, log: Callable[[str], None]) -> Non
 
 async def _supervise(cmd: list[str], log: Callable[[str], None], stop_wait_sec: float,
                      env: dict[str, str] | None = None) -> int:
-    """Run `cmd` in its own session until it exits. However this returns (exit, error or
-    cancellation) the child got SIGINT, `stop_wait_sec` to finish, and its whole process
-    group SIGKILL. Never SIGTERM: Harbor installs no handler for it and would leak sandboxes.
-    """
+    """Run `cmd` in its own session; teardown sends SIGINT (never SIGTERM), then SIGKILL pgid."""
     try:
         proc = await asyncio.create_subprocess_exec(
             *cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -147,16 +135,16 @@ async def _supervise(cmd: list[str], log: Callable[[str], None], stop_wait_sec: 
 
 
 def _compose_down(docker_bin: str, project: str, log: Callable[[str], None]) -> None:
-    """Remove what Harbor's compose project left behind (its own cleanup dies on SIGKILL)."""
-    cmd = [docker_bin, "compose", "-p", project, "down", "-v", "--remove-orphans"]
+    """Remove Harbor's compose project (its own cleanup dies on SIGKILL)."""
     try:
-        subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=120, check=True)
+        subprocess.run([docker_bin, "compose", "-p", project, "down", "-v", "--remove-orphans"],
+                       stdin=subprocess.DEVNULL, capture_output=True, timeout=120, check=True)
     except (OSError, subprocess.SubprocessError) as exc:
         log(f"docker compose down failed: {exc}")
 
 
 def _harbor_error(out_dir: Path, code: int) -> str:
-    """Harbor `trial.run()` and `oracle` often exit 0 on failure; inspect their files too."""
+    """Harbor `trial.run()` and `oracle` can exit 0 on failure; inspect their files too."""
     if code:
         return f"harbor exited with status {code} (see job.log)"
     result = out_dir / "result.json"
@@ -164,8 +152,7 @@ def _harbor_error(out_dir: Path, code: int) -> str:
         with contextlib.suppress(OSError, ValueError):
             exc = json.loads(result.read_text(encoding="utf-8")).get("exception_info")
             if isinstance(exc, dict):
-                kind = exc.get("exception_type") or "error"
-                msg = exc.get("exception_message") or ""
+                kind, msg = exc.get("exception_type") or "error", exc.get("exception_message") or ""
                 return scrub_tokens(f"harbor {kind}: {msg}")[:240]
     exit_file = out_dir / "agent" / "exit-code.txt"
     if exit_file.is_file():
@@ -178,8 +165,7 @@ def _harbor_error(out_dir: Path, code: int) -> str:
 def make_harbor_seat(bridge: MCPBridge, *, agent: str, env: str, trial_dir: Path,
                      model: str | None = None, harbor_bin: str = "harbor",
                      docker_bin: str = "docker", sigint_wait_sec: float = 90.0) -> SeatRunner:
-    """A seat played by a Harbor agent in a sandbox. Its token-scrubbed `trajectory.json`
-    lands in `trial_dir/seats/<seat_id>/`; everything else Harbor wrote is deleted."""
+    """Run one Harbor sandbox seat; keep only its scrubbed `trajectory.json`."""
     if env not in ENVS:
         raise ValueError(f"harbor env must be one of {ENVS}, got {env!r}")
     if shutil.which(harbor_bin) is None:
@@ -215,11 +201,9 @@ def make_harbor_seat(bridge: MCPBridge, *, agent: str, env: str, trial_dir: Path
 def make_exec_seat(bridge: MCPBridge, argv: Sequence[str], *, trial_dir: Path,
                    free_text_contract: bool = False,
                    unsafe_host_seats: bool = False) -> SeatRunner:
-    """A seat played by a local process: `argv` is executed as given, never through a shell,
-    with `LOOP_MCP_URL` (loopback) and `LOOP_SEAT_ID` in its environment."""
-    if isinstance(argv, str | bytes) or not isinstance(argv, Sequence):
-        raise TypeError("exec seat argv must be a sequence of strings, never a shell string")
-    if not argv or not all(isinstance(arg, str) for arg in argv):
+    """Run a local process seat via `argv` (never a shell) with `LOOP_MCP_URL`."""
+    if (isinstance(argv, str | bytes) or not isinstance(argv, Sequence)
+            or not argv or not all(isinstance(arg, str) for arg in argv)):
         raise ValueError(f"exec seat argv must be a non-empty sequence of strings: {argv!r}")
     if shutil.which(argv[0]) is None:
         raise ValueError(f"not an executable file: {argv[0]}")
@@ -264,27 +248,14 @@ def _probe(name: str, argv: list[str], needs: Sequence[str] = ()) -> dict[str, A
 
 
 class _IdlePort:
-    """The doctor's seat: no actions and never a turn, only something to register."""
+    """Minimal ActionPort stub for L1 doctor registration (no actions)."""
 
     def action_specs(self, _seat_id: str) -> tuple[()]:
         return ()
 
-    async def observe(self, _seat_id: str, cursor: int, _timeout_s: float = 0.0) -> ObsBatch:
-        return ObsBatch("waiting", cursor, None, ())
-
-    async def act(self, *_call: Any) -> ActionAck:
-        return ActionAck("rejected", "stale_token")
-
-
-def _live(bridge: MCPBridge, seat_id: str) -> bool:
-    try:
-        return bool(bridge.local_url(seat_id))
-    except KeyError:
-        return False
-
 
 async def _l1(harbor_bin: str, docker_bin: str) -> list[dict[str, Any]]:
-    """A real `oracle` trial in Docker whose solve.sh handshakes with a live bridge."""
+    """Run an `oracle` Docker trial whose solve.sh handshakes with a live bridge."""
     work = Path(tempfile.mkdtemp(prefix="loop-doctor-"))
     try:
         async with MCPBridge(host=os.environ.get("LOOP_MCP_HOST", "0.0.0.0")) as bridge:
@@ -300,7 +271,7 @@ async def _l1(harbor_bin: str, docker_bin: str) -> list[dict[str, Any]]:
                 tail = log.read_text(encoding="utf-8").splitlines()[-5:] if log.exists() else []
                 failure = " | ".join([str(exc) or "timed out", *tail])
             unseen = [m for m in _HANDSHAKE if m not in bridge.seen.get("doctor", ())]
-            revoked = "doctor" not in bridge.seen or not _live(bridge, "doctor")
+            revoked = "doctor" not in bridge
     finally:
         shutil.rmtree(work, ignore_errors=True)
     return [_check("l1_trial", not failure, failure or "oracle trial exited 0"),
@@ -312,15 +283,13 @@ async def _l1(harbor_bin: str, docker_bin: str) -> list[dict[str, Any]]:
 
 async def doctor_harbor(*, harbor_bin: str = "harbor", docker_bin: str = "docker",
                         l1: bool = True) -> dict[str, Any]:
-    """L0: the Harbor CLI, the flags this module passes it, and Docker. L1 (only when L0
-    passed): one live trial. Returns `{"ok", "checks": [{"name", "ok", "detail"}]}`."""
+    """L0 (Harbor CLI, flags, Docker) + optional live L1 oracle trial."""
     checks = [
         _probe("harbor_version", [harbor_bin, "--version"]),
         _probe("flags", [harbor_bin, "trial", "start", "--help"], _FLAGS),
         _probe("docker", [docker_bin, "version", "--format", "{{.Server.Version}}"]),
     ]
-    if l1 and all(c["ok"] for c in checks):
-        checks += await _l1(harbor_bin, docker_bin)
-    elif l1:
-        checks.append(_check("l1_trial", False, "skipped: fix the checks above first"))
+    if l1:
+        checks += (await _l1(harbor_bin, docker_bin) if all(c["ok"] for c in checks)
+                   else [_check("l1_trial", False, "skipped: fix the checks above first")])
     return {"ok": all(c["ok"] for c in checks), "checks": checks}
