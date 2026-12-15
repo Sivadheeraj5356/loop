@@ -11,9 +11,11 @@ import copy
 import json
 import os
 import secrets
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from aiohttp import web
 
@@ -41,9 +43,17 @@ TURN_ID = {"type": "string", "description": "The turn_id of your latest 'ready' 
 _METHODS = ("initialize", "notifications/initialized", "ping", "tools/list", "tools/call")
 
 
-def scrub_file(src: Path, dst: Path | None = None) -> None:
+def scrub_text(text: str, token: str = "") -> str:
+    """`text` without capability URLs, nor the bare (or URL/JSON-escaped) `token`."""
+    text = scrub_tokens(text)
+    for form in {token, quote(token, safe=""), json.dumps(token)[1:-1]} - {""}:
+        text = text.replace(form, "<REDACTED>")
+    return text
+
+
+def scrub_file(src: Path, dst: Path | None = None, token: str = "") -> None:
     """Write `src` with its capability URLs scrubbed to `dst` (default: back in place)."""
-    text = scrub_tokens(Path(src).read_text(encoding="utf-8", errors="replace"))
+    text = scrub_text(Path(src).read_text(encoding="utf-8", errors="replace"), token)
     target = Path(dst or src)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(text, encoding="utf-8")
@@ -68,12 +78,16 @@ class _Seat:
 def _tool(spec: ActionSpec) -> dict[str, Any]:
     """An action as an MCP tool: a copy of its schema plus the required `turn_id`."""
     schema = copy.deepcopy(spec.json_schema)
-    props = schema.setdefault("properties", {})
-    if spec.name == AWAIT_TURN["name"] or "turn_id" in props:
-        raise ValueError(f"action {spec.name!r} collides with the reserved await_turn/turn_id")
+    if spec.name == AWAIT_TURN["name"]:
+        raise ValueError(f"action {spec.name!r} collides with the reserved await_turn")
+    branches = [b for key in ("anyOf", "oneOf") for b in schema.get(key) or ()]
+    for node in branches or [schema]:  # a union carries turn_id in every object branch
+        if not isinstance(node, dict) or "turn_id" in node.get("properties", {}):
+            raise ValueError(f"action {spec.name!r} collides with the reserved turn_id")
+        node.setdefault("properties", {})["turn_id"] = TURN_ID
+        node.setdefault("type", "object")
+        node["required"] = [*node.get("required", ()), "turn_id"]
     schema.setdefault("type", "object")
-    props["turn_id"] = TURN_ID
-    schema["required"] = [*schema.get("required", ()), "turn_id"]
     return {"name": spec.name, "description": spec.description, "inputSchema": schema}
 
 
@@ -93,18 +107,24 @@ def _turn(obs: ObsBatch) -> dict[str, Any]:
             "events": events, "hint": hint}
 
 
+async def _await_turn(seat: _Seat, args: dict[str, Any]) -> dict[str, Any]:
+    cursor = args.get("cursor", 0)
+    if extra := set(args) - {"cursor"}:
+        return _rejected("schema_invalid", f"await_turn takes only cursor, got {sorted(extra)}")
+    if isinstance(cursor, bool) or not isinstance(cursor, int) or cursor < 0:
+        return _rejected("bad_cursor", "cursor must be a non-negative integer")
+    return _turn(await seat.port.observe(seat.seat_id, min(cursor, sys.maxsize), seat.hold_sec))
+
+
 async def _call(seat: _Seat, params: Any) -> dict[str, Any]:
     """`tools/call`: the result is one text item holding a JSON object."""
-    args = params.get("arguments") or {} if isinstance(params, dict) else None
-    if not isinstance(args, dict):
+    raw = params.get("arguments") if isinstance(params, dict) else None
+    args = {} if raw is None else raw
+    if not isinstance(params, dict) or not isinstance(args, dict):
         raise _RpcError(-32602, "tools/call needs params {name, arguments: object}")
     name = params.get("name")
     if name == AWAIT_TURN["name"]:
-        cursor = args.get("cursor", 0)
-        if isinstance(cursor, bool) or not isinstance(cursor, int) or cursor < 0:
-            out = _rejected("bad_cursor", "cursor must be a non-negative integer")
-        else:
-            out = _turn(await seat.port.observe(seat.seat_id, cursor, seat.hold_sec))
+        out = await _await_turn(seat, args)
     elif name not in {tool["name"] for tool in seat.tools}:
         out = _rejected("unknown_action", f"no such tool: {name!r}")
     elif not isinstance(args.get("turn_id"), str):
@@ -139,6 +159,14 @@ def _reply(rid: Any, result: Any = None, *, error: tuple[int, str] | None = None
     body = {"error": {"code": error[0], "message": error[1]}} if error else {"result": result}
     return web.Response(status=status, content_type="application/json",
                         body=json.dumps({"jsonrpc": "2.0", "id": rid, **body}).encode())
+
+
+def _is_one_way(message: dict[str, Any]) -> bool:
+    """A true notification, or a client's response to a server request: neither gets a reply."""
+    method = message.get("method")
+    if "id" not in message:
+        return isinstance(method, str)
+    return method is None and ("result" in message or "error" in message)
 
 
 class MCPBridge:
@@ -186,7 +214,9 @@ class MCPBridge:
 
     def local_url(self, seat_id: str) -> str:
         """The seat's URL for processes on this host. `KeyError` once revoked."""
-        return f"http://127.0.0.1:{self.port}/mcp/{self._tokens[seat_id]}"
+        host = ("127.0.0.1" if self.host in ("0.0.0.0", "") else
+                "[::1]" if self.host in ("::", "::1") else self.host)
+        return f"http://{host}:{self.port}/mcp/{self._tokens[seat_id]}"
 
     def revoke(self, seat_id: str) -> None:
         """Void the seat's token: its URL answers 404 from now on."""
@@ -200,15 +230,19 @@ class MCPBridge:
             return web.Response(status=404)
         try:
             message = json.loads(await request.read())
-        except ValueError:
+        except web.HTTPRequestEntityTooLarge:
+            return _reply(None, error=(-32600, "Request too large"), status=413)
+        except (ValueError, RecursionError):
             return _reply(None, error=(-32700, "Parse error"), status=400)
         if not isinstance(message, dict):
             return _reply(None, error=(-32600, "Invalid Request"), status=400)
         method = message.get("method")
         if method in _METHODS:
             self.seen[seat.seat_id].add(method)
-        if "id" not in message or not isinstance(method, str):
+        if _is_one_way(message):
             return web.Response(status=202)  # a notification or a client response: no reply
+        if "id" not in message or not isinstance(method, str):
+            return _reply(None, error=(-32600, "Invalid Request"), status=400)
         try:
             return _reply(message["id"], await _dispatch(seat, method, message.get("params")))
         except _RpcError as exc:

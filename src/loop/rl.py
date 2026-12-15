@@ -35,7 +35,7 @@ def _nums(values: Any, label: str, *, floats: bool = False) -> list[Any]:
     out = list(values)
     ok = (all(isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
               for x in out) if floats
-          else all(isinstance(x, int) and not isinstance(x, bool) for x in out))
+          else all(isinstance(x, int) and not isinstance(x, bool) and x >= 0 for x in out))
     if not ok:
         raise ValueError(f"{label} contains invalid element")
     return [float(x) for x in out] if floats else out
@@ -56,15 +56,21 @@ def _normalize(raw: Any, weight_version: str | None = None) -> dict[str, Any]:
     return {"completion_ids": comp_ids, "logprobs": lps, "text": text, "weight_version": wv}
 
 
-def _parse_vllm(resp: httpx.Response) -> dict[str, Any]:
+def _parse_vllm(resp: httpx.Response, ids: list[int]) -> dict[str, Any]:
     data = resp.json()
     choices = data.get("choices") if isinstance(data, dict) else None
     choice = choices[0] if isinstance(choices, list) and choices else None
     lp = choice.get("logprobs") if isinstance(choice, dict) else None
     if not isinstance(choice, dict) or not isinstance(lp, dict) or "token_logprobs" not in lp:
         raise ValueError("vLLM response missing choices[0].logprobs.token_logprobs")
+    echoed = choice.get("prompt_token_ids", data.get("prompt_token_ids"))
+    if echoed is not None and echoed != ids:
+        raise ValueError("vLLM prompt_token_ids differ from the prompt sent (re-tokenized?)")
     wv = resp.headers.get("x-weight-version") or data.get("weight_version") or data.get("model")
-    return _normalize({"completion_ids": choice.get("token_ids"), "logprobs": lp["token_logprobs"],
+    raw_lps = lp["token_logprobs"]
+    lps = ([0 if x is None or isinstance(x, bool) else x for x in raw_lps]
+           if isinstance(raw_lps, list) else raw_lps)
+    return _normalize({"completion_ids": choice.get("token_ids"), "logprobs": lps,
                        "text": choice.get("text", "")}, wv or None)
 
 
@@ -82,7 +88,8 @@ def _backoff_sec(exc: Exception, attempt: int) -> float | None:
 
 
 async def _post_vllm(client: httpx.AsyncClient, url: str, headers: dict[str, str],
-                     body: dict[str, Any], timeout_s: float | None) -> httpx.Response:
+                     body: dict[str, Any], timeout_s: float | None,
+                     on_sleep: Callable[[float], None] | None = None) -> httpx.Response:
     deadline = None if timeout_s is None else time.monotonic() + timeout_s
     for attempt in itertools.count():
         left = HTTP_TIMEOUT_SEC if deadline is None else deadline - time.monotonic()
@@ -93,22 +100,27 @@ async def _post_vllm(client: httpx.AsyncClient, url: str, headers: dict[str, str
             return resp
         except Exception as exc:
             delay = _backoff_sec(exc, attempt)
-            if delay is None:
-                raise
+            if delay is None or (deadline is not None and time.monotonic() >= deadline):
+                raise  # an expired deadline makes every retry doomed
             if attempt >= MAX_RETRIES:
                 raise InfraError(f"vLLM call failed after {attempt + 1} attempts: "
                                  f"{type(exc).__name__}: {exc}") from exc
         await asyncio.sleep(delay)
         deadline = None if deadline is None else deadline + delay
+        if on_sleep is not None:
+            on_sleep(delay)
 
 
 async def generate(prompt_ids: Sequence[int], sampling: dict[str, Any] | None = None, *,
                    endpoint: str | None = None, model: str = "", tinker_fn: TinkerFn | None = None,
                    client: httpx.AsyncClient | None = None,
                    transport: httpx.AsyncBaseTransport | None = None, api_key: str | None = None,
-                   timeout_s: float | None = None) -> dict[str, Any]:
+                   timeout_s: float | None = None,
+                   on_sleep: Callable[[float], None] | None = None) -> dict[str, Any]:
     """Generate token IDs and logprobs via vLLM TITO `/v1/completions` or a Tinker hook."""
     ids, params = _nums(prompt_ids, "prompt_ids"), dict(sampling or {})
+    if not ids:
+        raise ValueError("prompt_ids must be non-empty")
     if bool(endpoint) == (tinker_fn is not None):
         raise ValueError("provide exactly one of endpoint or tinker_fn")
     if tinker_fn is not None:
@@ -122,9 +134,9 @@ async def generate(prompt_ids: Sequence[int], sampling: dict[str, Any] | None = 
             "logprobs": 0 if lp in (None, False) else lp, "return_token_ids": True}
     headers = {"authorization": f"Bearer {api_key}"} if api_key else {}
     if client is not None:
-        return _parse_vllm(await _post_vllm(client, url, headers, body, timeout_s))
+        return _parse_vllm(await _post_vllm(client, url, headers, body, timeout_s, on_sleep), ids)
     async with httpx.AsyncClient(transport=transport) as owned:
-        return _parse_vllm(await _post_vllm(owned, url, headers, body, timeout_s))
+        return _parse_vllm(await _post_vllm(owned, url, headers, body, timeout_s, on_sleep), ids)
 
 
 def check_prefix_continuity(prev_prompt_ids: Sequence[int], prev_completion_ids: Sequence[int],
@@ -140,7 +152,7 @@ def check_prefix_continuity(prev_prompt_ids: Sequence[int], prev_completion_ids:
 
 def _render_chunk(events: Iterable[Event],
                   header: tuple[str, str, Iterable[ActionSpec]] | None = None) -> str:
-    prefix = ""
+    prefix = "\n"  # keeps the new text from fusing with the previous completion's last token
     if header is not None:
         tools = [f"- {s.name}: {s.description} schema={json.dumps(s.json_schema, sort_keys=True)}"
                  for s in header[2]]
@@ -166,16 +178,23 @@ async def _decide_turns(seat_id: str, port: ActionPort, client: httpx.AsyncClien
                         cfg: dict[str, Any]) -> tuple[bool, PrevTurn]:
     obs_start, obs_end = obs_range
     deadline = None if deadline_s is None else time.monotonic() + deadline_s
+    slept = 0.0
+
+    def on_sleep(delay: float) -> None:  # `Retry-After` time is never charged to the seat
+        nonlocal slept
+        slept += delay
+
     for idx in range(cfg["max_turns"]):
         prompt_ids = list(prefix)
         if prev_turn is not None:
             check_prefix_continuity(prev_turn[0], prev_turn[1], prompt_ids)
-        left = None if deadline is None else max(deadline - time.monotonic(), MIN_TIMEOUT_SEC)
+        left = (None if deadline is None
+                else max(deadline + slept - time.monotonic(), MIN_TIMEOUT_SEC))
         gen = await generate(prompt_ids, cfg["sampling"], client=client, timeout_s=left,
-                             **cfg["gen_kw"])
+                             on_sleep=on_sleep, **cfg["gen_kw"])
         comp_ids = gen["completion_ids"]
         settled, action_ids, feedback = await _act_turn(
-            seat_id, port, token, cfg["parse"](gen["text"], comp_ids))
+            seat_id, port, token, cfg["parse"](gen["text"], list(comp_ids)))
         row = {"prompt_ids": prompt_ids, "completion_ids": comp_ids, "logprobs": gen["logprobs"],
                "weight_version": gen["weight_version"], "action_ids": action_ids,
                "obs_range": [obs_start, obs_end] if idx == 0 else [obs_end, obs_end]}
@@ -212,7 +231,7 @@ def make_rl_seat(encode: Callable[[str], list[int]],
         prev_turn: PrevTurn = None
         cursor, obs_start, unseen, init = 0, 0, [], False
         async with httpx.AsyncClient(transport=transport) as client:
-            with open(turns_path, "a", encoding="utf-8") as log:
+            with open(turns_path, "w", encoding="utf-8") as log:
                 while (obs := await port.observe(seat_id, cursor, OBSERVE_SEC)).status != "ended":
                     cursor, unseen = obs.cursor, [*unseen, *obs.events]
                     if obs.action_token is None:

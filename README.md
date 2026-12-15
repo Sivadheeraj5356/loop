@@ -65,6 +65,8 @@ loop run ./figgie -s 4@policy:random --from "$(ls -d runs/*/trial-000/state.json
 loop run ./figgie -s 1@human -s 3@policy:random
 ```
 
+Scripted seats (`-s py=<mod>:<fn>`) are async callables: `async def seat(seat_id, port, rng): ...` (observe via `port.observe`, act via `port.act`; return when the contract ends).
+
 If a run ends with `fault=infra` (e.g. a missing `ANTHROPIC_API_KEY`), the public reason is deliberately terse: follow the printed `Next: loop inspect <job_id> --lens kernel` hint, or read `runs/<job_id>/job.log`.
 
 ## Examples (from a clone of this repo)

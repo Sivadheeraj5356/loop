@@ -52,7 +52,7 @@ class _Call:
 def _loads(arguments: str) -> dict[str, Any] | None:
     try:
         parsed = json.loads(arguments)
-    except ValueError:
+    except (TypeError, ValueError, RecursionError):
         return None
     return parsed if isinstance(parsed, dict) else None
 
@@ -79,6 +79,7 @@ class _Chat:
     def __init__(self, model: str, history: list[dict[str, Any]] | None = None) -> None:
         self.model, self.history = model, history or []
         self.tools: list[dict[str, Any]] = []
+        self.log: Path | None = None  # set by `_decide`, so a refusal can still be logged
         self._offered: set[str] = set()
 
     def offer(self, specs: Iterable[ActionSpec]) -> None:
@@ -100,6 +101,13 @@ async def _post(client: httpx.AsyncClient, url: str, headers: dict[str, str],
     resp = await client.post(url, headers=headers, json=body, timeout=timeout)
     resp.raise_for_status()
     return resp.json()
+
+
+def _append_log(log: Path | None, request: Any, response: Any) -> None:
+    if log is not None:
+        with open(log, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"request": request, "response": response}, default=str,
+                               allow_nan=False) + "\n")
 
 
 def _env_key(var: str) -> str:
@@ -156,10 +164,13 @@ class _AnthropicChat(_Chat):
         resp = await _post(self.client, "https://api.anthropic.com/v1/messages", self.headers,
                            body, timeout)
         if resp.get("stop_reason") == "refusal":
+            _append_log(self.log, body, resp)
             raise RuntimeError(f"model refused: {resp.get('stop_details')}")
-        self.history.append({"role": "assistant", "content": resp["content"]})
-        calls = [_Call(b["id"], b["name"], b["input"]) for b in resp["content"]
-                 if b["type"] == "tool_use"]
+        content = resp.get("content") or []
+        if content:  # an empty assistant turn is illegal to replay
+            self.history.append({"role": "assistant", "content": content})
+        calls = [_Call(b["id"], b["name"], b["input"] if isinstance(b.get("input"), dict) else None)
+                 for b in content if b["type"] == "tool_use"]
         return body, resp, calls
 
 
@@ -190,9 +201,20 @@ class _OpenAIChat(_Chat):
             body["reasoning"] = {"effort": self.effort}
         resp = await _post(self.client, "https://api.openai.com/v1/responses", self.headers,
                            body, timeout)
-        self.history.extend(resp["output"])
+        if resp.get("status") == "failed":
+            err = resp.get("error") or {}
+            msg = f"openai response failed: {err.get('code')}: {err.get('message')}"
+            if err.get("code") in ("server_error", "rate_limit_exceeded"):
+                raise InfraError(msg)
+            raise RuntimeError(msg)
+        output = resp.get("output") or []
+        self.history.extend(output)
         calls = [_Call(item["call_id"], item["name"], _loads(item["arguments"]))
-                 for item in resp["output"] if item["type"] == "function_call"]
+                 for item in output if item["type"] == "function_call"]
+        if not calls and any(part.get("type") == "refusal" for item in output
+                             for part in item.get("content") or () if isinstance(part, dict)):
+            _append_log(self.log, body, resp)
+            raise RuntimeError("model refused")
         return body, resp, calls
 
 
@@ -216,9 +238,10 @@ class _LiteLLMChat(_Chat):
     async def complete(self, timeout: float) -> tuple:
         import litellm  # heavy, and only this route needs it
 
+        litellm.modify_params = False  # a module setting, not an `acompletion` kwarg
         kwargs: dict[str, Any] = {
             "model": self.model, "messages": list(self.history), "tools": list(self.tools),
-            "timeout": timeout, "drop_params": False, "modify_params": False, "num_retries": 0,
+            "timeout": timeout, "drop_params": False, "num_retries": 0,
             **self.extra,
         }
         secret = {"api_key": self.api_key} if self.api_key else {}  # never logged
@@ -257,8 +280,11 @@ async def _send(chat: Any, deadline: float | None) -> tuple[tuple, float | None]
             return await chat.complete(max(left, MIN_TIMEOUT_SEC)), deadline
         except Exception as exc:
             delay = _retry_delay(exc, attempt)
-            if delay is None:
-                raise
+            timed_out = (isinstance(exc, httpx.TimeoutException)
+                         or getattr(exc, "status_code", None) == 408)
+            if delay is None or (timed_out and deadline is not None
+                                 and time.monotonic() >= deadline):
+                raise  # an expired deadline makes every retry doomed
             if attempt == MAX_RETRIES:
                 raise InfraError(f"model call failed {attempt + 1} times: "
                                  f"{type(exc).__name__}: {exc}") from exc
@@ -273,12 +299,12 @@ async def _decide(chat: Any, seat_id: str, port: ActionPort, token: str,
     decision gone (True). False if `max_turns` model calls settled nothing."""
     specs = port.action_specs(seat_id)
     chat.offer(specs)
+    chat.log = log
     chat.user(render_prompt(seat_id, events, specs))
     deadline = None if deadline_s is None else time.monotonic() + deadline_s
     for _ in range(max_turns):
         (request, response, calls), deadline = await _send(chat, deadline)
-        with open(log, "a", encoding="utf-8") as f:
-            f.write(json.dumps({"request": request, "response": response}, default=str) + "\n")
+        _append_log(log, request, response)
         settled = False
         for call in calls:  # every tool call gets a result, even after one is accepted
             ack = (ActionAck("rejected", "invalid_json") if call.args is None
@@ -316,6 +342,7 @@ def make_llm_seat(model: str, *, trial_dir: Path, transport: httpx.AsyncBaseTran
     async def runner(seat_id: str, port: ActionPort, _rng: random.Random) -> None:
         log = Path(trial_dir) / "seats" / seat_id / "calls.jsonl"
         log.parent.mkdir(parents=True, exist_ok=True)
+        log.unlink(missing_ok=True)
         async with httpx.AsyncClient(transport=transport) as client:
             if route == "anthropic":
                 chat: Any = _AnthropicChat(name, client, api_key, config, effort)

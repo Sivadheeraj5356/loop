@@ -617,7 +617,7 @@ async def test_harbor_exit_zero_with_result_exception_or_agent_rc_raises_infra(
         ddir = tmp_path / f"d_{kind}"
         ddir.mkdir()
         docker, _ = _fake_docker(ddir)
-        async with MCPBridge() as bridge:
+        async with MCPBridge(public_base_url="https://pub.example") as bridge:
             seat = make_harbor_seat(bridge, agent="oracle", env="daytona",
                                     trial_dir=tmp_path / f"tr_{kind}",
                                     harbor_bin=str(script), docker_bin=str(docker))
@@ -628,3 +628,131 @@ async def test_harbor_exit_zero_with_result_exception_or_agent_rc_raises_infra(
             assert "AgentSetupTimeoutError" in str(exc_info.value)
         else:
             assert "status 7" in str(exc_info.value)
+
+
+# --- v0.2.5 hardening regressions -------------------------------------------------------
+
+
+def test_safe_refuses_symlinks_and_escapes(tmp_path: Path) -> None:
+    from loop.harbor import _safe
+
+    out, outside = tmp_path / "out", tmp_path / "secret"
+    (out / "agent").mkdir(parents=True)
+    outside.mkdir()
+    (outside / "trajectory.json").write_text("HOST-SECRET")
+    (out / "agent" / "exit-code.txt").write_text("0")
+    assert _safe(out, "agent", "exit-code.txt") == out / "agent" / "exit-code.txt"
+    (out / "agent" / "trajectory.json").symlink_to(outside / "trajectory.json")
+    assert _safe(out, "agent", "trajectory.json") is None  # file symlink
+    (out / "result.json").symlink_to(outside / "trajectory.json")
+    assert _safe(out, "result.json") is None
+    shutil_rm = __import__("shutil").rmtree
+    shutil_rm(out / "agent")
+    (out / "agent").symlink_to(outside)  # directory symlink
+    assert _safe(out, "agent", "trajectory.json") is None
+
+
+def test_harbor_error_never_reads_or_leaks_through_symlinks(tmp_path: Path) -> None:
+    from loop.harbor import _harbor_error
+
+    secret = tmp_path / "host.json"
+    secret.write_text(json.dumps({"exception_info": {"exception_type": "Leak",
+                                                      "exception_message": "HOST-SECRET"}}))
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "result.json").symlink_to(secret)
+    assert _harbor_error(out, 0) == ""
+    (out / "result.json").unlink()
+    (out / "result.json").write_text(json.dumps({"exception_info": {
+        "exception_type": "Boom", "exception_message": f"tok {TOKEN} and {TOKEN}"}}))
+    err = _harbor_error(out, 0, TOKEN)
+    assert "Boom" in err and TOKEN not in err and "<REDACTED>" in err
+
+
+async def test_harbor_seat_does_not_copy_a_symlinked_trajectory(tmp_path: Path) -> None:
+    import random
+
+    from loop.mcp import MCPBridge
+
+    secret = tmp_path / "host-secret.txt"
+    secret.write_text("HOST-SECRET")
+    script = tmp_path / "harbor_link.py"
+    script.write_text(
+        "#!/usr/bin/env python3\n"
+        "import sys\nfrom pathlib import Path\na = sys.argv[1:]\n"
+        "out = Path(a[a.index('--trials-dir') + 1]) / a[a.index('--trial-name') + 1]\n"
+        "(out / 'agent').mkdir(parents=True)\n"
+        f"(out / 'agent' / 'trajectory.json').symlink_to({str(secret)!r})\n")
+    script.chmod(0o755)
+    docker, _ = _fake_docker(tmp_path)
+
+    class _Port:
+        def action_specs(self, _seat_id: str) -> tuple:
+            return ()
+
+    from loop.harbor import make_harbor_seat
+
+    async with MCPBridge(public_base_url="https://pub.example") as bridge:
+        seat = make_harbor_seat(bridge, agent="oracle", env="daytona", trial_dir=tmp_path / "tr",
+                                harbor_bin=str(script), docker_bin=str(docker))
+        await seat("seat_0", _Port(), random.Random(0))
+    assert not list((tmp_path / "tr").rglob("trajectory.json"))
+    assert "HOST-SECRET" not in "".join(p.read_text() for p in (tmp_path / "tr").rglob("*")
+                                        if p.is_file())
+
+
+@pytest.mark.parametrize("env", ["daytona", "modal", "e2b"])
+def test_remote_env_with_the_docker_internal_host_demands_a_public_url(tmp_path: Path,
+                                                                       env: str) -> None:
+    from loop.core import InfraError
+
+    with pytest.raises(InfraError, match="LOOP_MCP_PUBLIC_URL"):
+        _cmd(tmp_path, env, f"http://host.docker.internal:9/mcp/{TOKEN}")
+    assert "--allow-environment-host" in _cmd(tmp_path, env, f"https://pub.example/mcp/{TOKEN}")
+    assert _cmd(tmp_path, "docker", f"http://host.docker.internal:9/mcp/{TOKEN}")
+
+
+@pytest.mark.parametrize(("spec", "agent", "env", "model"), [
+    ("harbor:acp:opencode@1.3.9@docker", "acp:opencode@1.3.9", "docker", None),
+    ("harbor:claude-code@modal=opus", "claude-code", "modal", "opus"),
+    ("harbor:oracle", "oracle", "docker", None),
+])
+def test_make_seat_parses_versioned_agents(spec: str, agent: str, env: str, model: str | None,
+                                           monkeypatch: pytest.MonkeyPatch) -> None:
+    from loop import harbor
+
+    got: dict = {}
+    monkeypatch.setattr(harbor, "make_harbor_seat", lambda _b, **kw: got.update(kw))
+    harbor.make_seat(spec, None, trial_dir=Path("x"))  # type: ignore[arg-type]
+    assert (got["agent"], got["env"], got["model"]) == (agent, env, model)
+
+
+@pytest.mark.parametrize("spec", ["harbor:oracle@", "harbor:oracle=", "harbor:a@docker=",
+                                  "harbor:@docker", "harbor:a@b@nope"])
+def test_make_seat_rejects_empty_or_unknown_suffixes(spec: str) -> None:
+    from loop.harbor import make_seat
+
+    with pytest.raises(ValueError):
+        make_seat(spec, None, trial_dir=Path("x"))  # type: ignore[arg-type]
+
+
+async def test_supervise_teardown_is_bounded_when_an_escaped_grandchild_holds_stdio(
+        tmp_path: Path) -> None:
+    from loop.harbor import _supervise
+
+    pidfile = tmp_path / "pid"
+    prog = ("import signal,subprocess,time\n"
+            "signal.signal(signal.SIGINT, signal.SIG_IGN)\n"
+            "p = subprocess.Popen(['sleep','30'], start_new_session=True)\n"
+            f"open({str(pidfile)!r},'w').write(str(p.pid))\n"
+            "print('hi', flush=True)\n"
+            "time.sleep(60)\n")
+    start = time.monotonic()
+    try:
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(1.5):
+                await _supervise([sys.executable, "-c", prog], lambda _t: None, 0.3)
+    finally:
+        if pidfile.exists():
+            _kill_all([int(pidfile.read_text())])
+    assert time.monotonic() - start < 8  # SIGKILL pgid, 1s pump grace, 1s bounded wait

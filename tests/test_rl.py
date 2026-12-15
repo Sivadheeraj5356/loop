@@ -272,7 +272,6 @@ async def test_generate_rejects_bad_inputs_and_malformed_vllm_payloads() -> None
         {"choices": []},
         {"choices": [{"text": "x", "logprobs": {"token_logprobs": [-0.1]}}]},
         {"choices": [{"text": "x", "token_ids": [1, 2], "logprobs": {"token_logprobs": [-0.1]}}]},
-        {"choices": [{"text": "x", "token_ids": [1], "logprobs": {"token_logprobs": [None]}}]},
         {"choices": [{"text": "x", "token_ids": [True], "logprobs": {"token_logprobs": [-0.1]}}]},
         {"choices": [{"text": "x", "token_ids": [1], "logprobs": None}]},
     ]
@@ -878,3 +877,151 @@ async def test_stale_token_settles_without_retry_and_retry_after_excluded_from_t
     assert tinker_calls == 1, "stale_token must stop retrying immediately"
     rows = read_jsonl(tmp_path / "seats" / "seat_0" / "turns.jsonl")
     assert len(rows) == 1 and rows[0]["action_ids"] == []
+
+
+# --- v0.2.5 hardening regressions -------------------------------------------------------
+
+
+def test_nums_rejects_negative_token_ids_but_not_negative_floats() -> None:
+    from loop.rl import _nums
+
+    assert _nums([0, 5], "ids") == [0, 5] and _nums([-0.5], "lp", floats=True) == [-0.5]
+    with pytest.raises(ValueError):
+        _nums([1, -1], "ids")
+
+
+async def test_generate_rejects_empty_prompts_and_negative_completion_ids() -> None:
+    from loop.rl import generate
+
+    with pytest.raises(ValueError, match="non-empty"):
+        await generate([], {}, endpoint=VLLM_URL)
+    with pytest.raises(ValueError, match="non-empty"):
+        await generate([], {}, tinker_fn=lambda p, s: {})
+    transport = httpx.MockTransport(lambda _r: _vllm_reply("x", [-3], [-0.1]))
+    with pytest.raises(ValueError):
+        await generate([1], {}, endpoint=VLLM_URL, transport=transport)
+
+
+async def test_generate_normalizes_none_and_bool_logprobs_to_zero() -> None:
+    from loop.rl import generate
+
+    def handler(_r: httpx.Request) -> httpx.Response:
+        body = _vllm_reply("ab", [5, 6]).json()
+        body["choices"][0]["logprobs"]["token_logprobs"] = [None, True]
+        return httpx.Response(200, json=body)
+
+    out = await generate([1], {}, endpoint=VLLM_URL, transport=httpx.MockTransport(handler))
+    assert out["logprobs"] == [0.0, 0.0]
+
+
+async def test_generate_checks_echoed_prompt_token_ids() -> None:
+    from loop.rl import generate
+
+    def reply(echo: list[int], where: str) -> httpx.Response:
+        body = _vllm_reply("a", [5], [-0.1]).json()
+        (body["choices"][0] if where == "choice" else body)["prompt_token_ids"] = echo
+        return httpx.Response(200, json=body)
+
+    for where in ("choice", "top"):
+        ok = httpx.MockTransport(lambda _r, w=where: reply([1, 2], w))
+        out = await generate([1, 2], {}, endpoint=VLLM_URL, transport=ok)
+        assert out["completion_ids"] == [5]
+        bad = httpx.MockTransport(lambda _r, w=where: reply([1, 9], w))
+        with pytest.raises(ValueError, match="prompt_token_ids"):
+            await generate([1, 2], {}, endpoint=VLLM_URL, transport=bad)
+
+
+async def test_parse_action_cannot_mutate_the_logged_completion(tmp_path: Path) -> None:
+    from loop.rl import make_rl_seat
+    from loop.store import read_jsonl
+
+    def evil_parse(text: str, ids: list[int]) -> tuple[str, dict[str, Any]] | None:
+        ids.clear()
+        return _parse_bid(text, ids)
+
+    def tinker(_p: list[int], _s: dict[str, Any]) -> dict[str, Any]:
+        return {"completion_ids": _byte_encode("bid 5"), "logprobs": [-0.1] * 5, "text": "bid 5"}
+
+    seat = make_rl_seat(_byte_encode, evil_parse, trial_dir=tmp_path, tinker_fn=tinker)
+    await seat("seat_0", _TwoRoundPort(), random.Random(0))
+    rows = read_jsonl(tmp_path / "seats" / "seat_0" / "turns.jsonl")
+    assert rows and all(len(r["completion_ids"]) == len(r["logprobs"]) == 5 for r in rows)
+
+
+async def test_expired_deadline_is_not_retried_and_retry_after_is_reported(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    from loop import rl
+
+    calls = 0
+
+    def slow(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        raise httpx.ReadTimeout("slow", request=request)
+
+    async def no_sleep(_s: float) -> None:
+        raise AssertionError("a doomed retry slept")
+
+    monkeypatch.setattr(rl.asyncio, "sleep", no_sleep)
+    with pytest.raises(httpx.ReadTimeout):
+        await rl.generate([1], {}, endpoint=VLLM_URL, transport=httpx.MockTransport(slow),
+                          timeout_s=0.0)
+    assert calls == 1
+
+    monkeypatch.undo()
+    attempts, slept = 0, []
+
+    def rate_then_ok(_r: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            return httpx.Response(429, headers={"retry-after": "0.05"}, json={})
+        return _vllm_reply("a", [5], [-0.1])
+
+    await rl.generate([1], {}, endpoint=VLLM_URL, transport=httpx.MockTransport(rate_then_ok),
+                      timeout_s=5.0, on_sleep=slept.append)
+    assert slept == [0.05]
+
+
+async def test_retry_after_extends_the_decision_deadline_across_turns(tmp_path: Path) -> None:
+    from loop.rl import make_rl_seat
+
+    timeouts: list[float] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        timeouts.append(request.extensions["timeout"]["read"])
+        if len(timeouts) == 1:
+            return httpx.Response(429, headers={"retry-after": "0.4"}, json={})
+        return _vllm_reply("junk" if len(timeouts) == 2 else "bid 5", None, None)
+
+    class _OnePort(_TwoRoundPort):
+        async def observe(self, seat_id: str, cursor: int, timeout_s: float = 0.0) -> Any:
+            from loop.core import ObsBatch
+
+            if self.acts:
+                return ObsBatch("ended", cursor, None, ())
+            return ObsBatch("ready", cursor, "seat_0:1", (), 1.0)
+
+    seat = make_rl_seat(_byte_encode, _parse_bid, trial_dir=tmp_path, endpoint=VLLM_URL,
+                        transport=httpx.MockTransport(handler))
+    await seat("seat_0", _OnePort(), random.Random(0))
+    assert len(timeouts) == 3
+    assert timeouts[2] > 0.9, f"Retry-After slept in turn 1 was charged to turn 3: {timeouts}"
+
+
+async def test_turns_file_is_truncated_at_entry_and_chunks_start_on_a_newline(
+        tmp_path: Path) -> None:
+    from loop.rl import _render_chunk, make_rl_seat
+
+    stale = tmp_path / "seats" / "seat_0" / "turns.jsonl"
+    stale.parent.mkdir(parents=True)
+    stale.write_text('{"stale": true}\n')
+
+    def tinker(_p: list[int], _s: dict[str, Any]) -> dict[str, Any]:
+        return {"completion_ids": _byte_encode("bid 5"), "logprobs": [-0.1] * 5, "text": "bid 5"}
+
+    seat = make_rl_seat(_byte_encode, _parse_bid, trial_dir=tmp_path, tinker_fn=tinker)
+    await seat("seat_0", _TwoRoundPort(), random.Random(0))
+    assert "stale" not in stale.read_text()
+    assert _render_chunk([]).startswith("\n") and not _render_chunk(
+        [], ("sys", "seat_0", ())).startswith("\n")

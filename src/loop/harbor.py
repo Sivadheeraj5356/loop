@@ -20,7 +20,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from loop.core import ActionPort, InfraError, SeatRunner, scrub_tokens
-from loop.mcp import INSTRUCTIONS, MCPBridge, scrub_file
+from loop.mcp import INSTRUCTIONS, MCPBridge, scrub_file, scrub_text
 from loop.store import log_line
 
 ENVS = ("docker", "daytona", "modal", "e2b")
@@ -68,6 +68,9 @@ def build_harbor_cmd(task_dir: Path, *, env: str, agent: str, trial_name: str, t
     """Build `harbor trial start` argv; never puts the capability URL in `ps`-visible argv."""
     if env not in ENVS:
         raise ValueError(f"harbor env must be one of {ENVS}, got {env!r}")
+    host = urlsplit(mcp_url).hostname or ""
+    if env != "docker" and host == "host.docker.internal":
+        raise InfraError(f"set LOOP_MCP_PUBLIC_URL for remote harbor env {env!r}")
     config = Path(task_dir) / "trial.config.json"
     # Harbor ignores --path/--trial-name once -c is given, so the config repeats them.
     config.write_text(json.dumps({"task": {"path": str(task_dir)}, "trial_name": trial_name,
@@ -76,7 +79,6 @@ def build_harbor_cmd(task_dir: Path, *, env: str, agent: str, trial_name: str, t
            "--trial-name", trial_name, "--trials-dir", str(trials_dir), "-c", str(config)]
     if model:
         cmd += ["--model", model]
-    host = urlsplit(mcp_url).hostname or ""
     if env == "docker":  # Linux containers do not resolve host.docker.internal on their own
         overlay = Path(task_dir) / "docker-compose.loop.yaml"
         overlay.write_text(_OVERLAY)
@@ -90,8 +92,7 @@ def _logger(trial_dir: Path, seat_id: str, url: str) -> Callable[[str], None]:
     """Append token-scrubbed seat lines to the job's `job.log`."""
     token = url.rsplit("/", 1)[1]
     def log(text: str) -> None:
-        log_line(trial_dir.parent, f"{trial_dir.name}/{seat_id}: "
-                 f"{scrub_tokens(text).replace(token, '<REDACTED>')}")
+        log_line(trial_dir.parent, f"{trial_dir.name}/{seat_id}: {scrub_text(text, token)}")
     return log
 
 
@@ -126,12 +127,16 @@ async def _supervise(cmd: list[str], log: Callable[[str], None], stop_wait_sec: 
                 with contextlib.suppress(TimeoutError):
                     async with asyncio.timeout(stop_wait_sec):
                         await proc.wait()
-        finally:  # synchronous, so even a second cancellation cannot skip it
+        finally:  # the kill is synchronous, so even a second cancellation cannot skip it
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(proc.pid, signal.SIGKILL)  # pgid == pid: it leads its own session
+            await asyncio.wait([pump], timeout=1.0)  # EOF, unless an escaped child holds the pipe
             pump.cancel()
-        await proc.wait()
-        await asyncio.wait([pump], timeout=1.0)  # EOF, unless an escaped child holds the pipe
+            if (transport := getattr(proc, "_transport", None)) is not None:
+                transport.close()  # an escaped grandchild holding stdio must not block `wait`
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(1.0):
+                await proc.wait()
 
 
 def _compose_down(docker_bin: str, project: str, log: Callable[[str], None]) -> None:
@@ -143,19 +148,26 @@ def _compose_down(docker_bin: str, project: str, log: Callable[[str], None]) -> 
         log(f"docker compose down failed: {exc}")
 
 
-def _harbor_error(out_dir: Path, code: int) -> str:
+def _safe(out_dir: Path, *parts: str) -> Path | None:
+    """`out_dir/parts` if it is a regular file reached without symlinks and inside `out_dir`
+    (the sandbox wrote these files; a symlink there would exfiltrate host files)."""
+    path = out_dir.joinpath(*parts)
+    linked = any(out_dir.joinpath(*parts[:i + 1]).is_symlink() for i in range(len(parts)))
+    inside = path.is_file() and path.resolve().is_relative_to(out_dir.resolve())
+    return path if inside and not linked else None
+
+
+def _harbor_error(out_dir: Path, code: int, token: str = "") -> str:
     """Harbor `trial.run()` and `oracle` can exit 0 on failure; inspect their files too."""
     if code:
         return f"harbor exited with status {code} (see job.log)"
-    result = out_dir / "result.json"
-    if result.is_file():
+    if result := _safe(out_dir, "result.json"):
         with contextlib.suppress(OSError, ValueError):
             exc = json.loads(result.read_text(encoding="utf-8")).get("exception_info")
             if isinstance(exc, dict):
                 kind, msg = exc.get("exception_type") or "error", exc.get("exception_message") or ""
-                return scrub_tokens(f"harbor {kind}: {msg}")[:240]
-    exit_file = out_dir / "agent" / "exit-code.txt"
-    if exit_file.is_file():
+                return scrub_text(f"harbor {kind}: {msg}", token)[:240]
+    if exit_file := _safe(out_dir, "agent", "exit-code.txt"):
         rc = exit_file.read_text(encoding="utf-8", errors="replace").strip()
         if rc and rc != "0":
             return f"harbor agent exited with status {rc} (see job.log)"
@@ -186,10 +198,10 @@ def make_harbor_seat(bridge: MCPBridge, *, agent: str, env: str, trial_dir: Path
             finally:
                 if env == "docker":
                     await asyncio.to_thread(_compose_down, docker_bin, f"{name}__env", log)
-                trajectory = out_dir / "agent" / "trajectory.json"
-                if trajectory.is_file():
-                    scrub_file(trajectory, trial_dir / "seats" / seat_id / "trajectory.json")
-            if err := _harbor_error(out_dir, code):
+                if trajectory := _safe(out_dir, "agent", "trajectory.json"):
+                    scrub_file(trajectory, trial_dir / "seats" / seat_id / "trajectory.json",
+                               url.rsplit("/", 1)[1])
+            if err := _harbor_error(out_dir, code, url.rsplit("/", 1)[1]):
                 raise InfraError(err)
         finally:
             bridge.revoke(seat_id)
@@ -218,9 +230,10 @@ def make_seat(spec: str, bridge: MCPBridge, *, trial_dir: Path, free_text_contra
         return make_exec_seat(bridge, _exec_argv(spec[5:]), trial_dir=trial_dir,
                               free_text_contract=free_text_contract,
                               unsafe_host_seats=unsafe_host_seats)
-    head, _, model = spec.removeprefix("harbor:").partition("=")
-    agent, _, env = head.partition("@")
-    if not agent or not spec.startswith("harbor:"):
+    head, eq, model = spec.removeprefix("harbor:").partition("=")
+    left, at, right = head.rpartition("@")  # `acp:opencode@1.3.9@docker`: split at the last @
+    agent, env = (left, right) if at and (right in ENVS or "@" not in left) else (head, "")
+    if not agent or (at and not env) or (eq and not model) or not spec.startswith("harbor:"):
         raise ValueError(f"bad seat {spec!r}; expected harbor:<agent>[@<env>][=<model>]")
     return make_harbor_seat(bridge, agent=agent, env=env or "docker", model=model or None,
                             trial_dir=trial_dir)

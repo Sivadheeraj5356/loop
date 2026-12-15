@@ -283,7 +283,9 @@ async def test_litellm_fallback_params_and_retry_after_outside_deadline(
     assert len(calls) == 2
     for _, kw in calls:
         assert kw["model"] == "gemini/gemini-2.5-pro"
-        assert (kw["drop_params"], kw["modify_params"], kw["num_retries"]) == (False, False, 0)
+        assert (kw["drop_params"], kw["num_retries"]) == (False, 0)
+        assert "modify_params" not in kw  # a module setting, not an acompletion kwarg
+        assert litellm.modify_params is False
         assert 0 < kw["timeout"] <= deadline
     assert calls[1][0] - calls[0][0] >= 0.55, "Retry-After was not honored"
     assert calls[1][1]["timeout"] > deadline - 0.6 + 0.2, "Retry-After charged to deadline_s"
@@ -460,3 +462,116 @@ async def test_missing_api_key_is_an_infra_error_not_an_agent_crash(
                          transport=httpx.MockTransport(lambda r: httpx.Response(500)))
     with pytest.raises(InfraError, match=f"missing {var}"):
         await seat("seat_0", FakePort(), random.Random(0))
+
+
+# --- v0.2.5 hardening regressions -------------------------------------------------------
+
+
+def test_loads_survives_non_string_and_garbage_arguments() -> None:
+    from loop.llm import _loads
+
+    assert _loads(None) is None and _loads(b"\xff") is None and _loads("{") is None  # type: ignore[arg-type]
+    assert _loads("[1]") is None and _loads('{"a": 1}') == {"a": 1}
+
+
+async def test_anthropic_non_dict_input_is_rejected_not_crashed(tmp_path: Path) -> None:
+    bad = {"type": "tool_use", "id": "toolu_x", "name": "bid", "input": "oops"}
+    sent, _, port = await _drive("anthropic/claude-opus-5-5",
+                                 [_anthropic("m1", [bad]), ANTHROPIC[1]], tmp_path)
+    result = sent[1]["messages"][-1]["content"][0]
+    assert result["is_error"] and "invalid_json" in result["content"] and port.acts
+
+
+async def test_anthropic_empty_content_never_replays_an_empty_turn(tmp_path: Path) -> None:
+    sent, _, port = await _drive("anthropic/claude-opus-5-5",
+                                 [_anthropic("m0", []), ANTHROPIC[1]], tmp_path)
+    assert port.acts
+    assert all(m["content"] for m in sent[1]["messages"])
+    assert [m["role"] for m in sent[1]["messages"]] == ["user"]  # nudge joined the same turn
+
+
+async def test_anthropic_refusal_is_logged_before_raising(tmp_path: Path) -> None:
+    refusal = {**_anthropic("m_ref", []), "stop_reason": "refusal", "stop_details": "policy"}
+    with pytest.raises(RuntimeError, match="refused"):
+        await _drive("anthropic/claude-opus-5-5", [refusal], tmp_path)
+    rows = (tmp_path / "seats" / "seat_0" / "calls.jsonl").read_text().splitlines()
+    assert len(rows) == 1 and json.loads(rows[0])["response"]["stop_reason"] == "refusal"
+
+
+@pytest.mark.parametrize(("code", "exc"), [("server_error", "InfraError"),
+                                           ("rate_limit_exceeded", "InfraError"),
+                                           ("invalid_prompt", "RuntimeError")])
+async def test_openai_failed_status_maps_error_codes(tmp_path: Path, code: str, exc: str) -> None:
+    from loop.core import InfraError
+
+    failed = {"id": "r", "object": "response", "status": "failed", "output": [],
+              "error": {"code": code, "message": "boom"}}
+    want = InfraError if exc == "InfraError" else RuntimeError
+    with pytest.raises(want, match=code) as info:
+        await _drive("openai/gpt-5", [failed], tmp_path)
+    assert isinstance(info.value, InfraError) == (exc == "InfraError")
+
+
+async def test_openai_refusal_item_is_logged_and_raises(tmp_path: Path) -> None:
+    msg = {"type": "message", "role": "assistant",
+           "content": [{"type": "refusal", "refusal": "no"}]}
+    body = {"id": "r", "object": "response", "status": "completed", "output": [msg]}
+    with pytest.raises(RuntimeError, match="refused"):
+        await _drive("openai/gpt-5", [body], tmp_path)
+    assert (tmp_path / "seats" / "seat_0" / "calls.jsonl").read_text().count("\n") == 1
+
+
+async def test_expired_deadline_timeout_is_not_retried(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from loop import llm
+
+    calls: list[int] = []
+
+    def slow(request: httpx.Request) -> httpx.Response:
+        calls.append(1)
+        raise httpx.ReadTimeout("slow", request=request)
+
+    async def no_sleep(_s: float) -> None:
+        raise AssertionError("a doomed retry slept")
+
+    monkeypatch.setattr(llm.asyncio, "sleep", no_sleep)
+    seat = llm.make_llm_seat("openai/gpt-5", trial_dir=tmp_path, api_key=API_KEY,
+                             transport=httpx.MockTransport(slow))
+    with pytest.raises(httpx.ReadTimeout):
+        await seat("seat_0", FakePort(deadline_s=0.0), random.Random(0))
+    assert len(calls) == 1
+
+
+async def test_calls_log_is_truncated_on_entry_and_rejects_nan(tmp_path: Path) -> None:
+    log = tmp_path / "seats" / "seat_0" / "calls.jsonl"
+    log.parent.mkdir(parents=True)
+    log.write_text("stale\n")
+    await _drive("openai/gpt-5", OPENAI, tmp_path)
+    assert "stale" not in log.read_text()
+    from loop.llm import _append_log
+
+    with pytest.raises(ValueError):
+        _append_log(log, {"x": float("nan")}, {})
+
+
+async def test_litellm_modify_params_is_a_module_setting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import litellm
+
+    seen: list[dict] = []
+
+    async def fake(**kwargs: Any) -> Any:
+        seen.append(kwargs)
+        return litellm.ModelResponse(**{
+            "id": "x", "model": "m", "choices": [{"index": 0, "finish_reason": "tool_calls",
+            "message": {"role": "assistant", "content": None, "tool_calls": [{
+                "id": "c1", "type": "function",
+                "function": {"name": "bid", "arguments": '{"amount": 5}'}}]}}]})
+
+    monkeypatch.setattr(litellm, "acompletion", fake)
+    monkeypatch.setattr(litellm, "modify_params", True)
+    seat = __import__("loop.llm", fromlist=["x"]).make_llm_seat("litellm/m", trial_dir=tmp_path)
+    await seat("seat_0", FakePort(), random.Random(0))
+    assert "modify_params" not in seen[0] and litellm.modify_params is False

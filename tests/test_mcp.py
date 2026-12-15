@@ -504,3 +504,145 @@ def test_scrub_file_rewrites_in_place(tmp_path: Path) -> None:
     assert data["steps"][0]["server"] == "http://h:1/mcp/<REDACTED>"
     assert data["note"] == "/mcp/health"
     assert log.read_text(encoding="utf-8").count("/mcp/<REDACTED>\n") == 500
+
+
+# --- v0.2.5 hardening regressions -------------------------------------------------------
+
+
+def test_tool_injects_turn_id_into_every_union_branch() -> None:
+    from loop.core import ActionSpec
+    from loop.mcp import TURN_ID, _tool
+
+    union = {"anyOf": [
+        {"type": "object", "properties": {"kind": {"const": "a"}}, "required": ["kind"]},
+        {"properties": {"kind": {"const": "b"}, "n": {"type": "integer"}}},
+    ]}
+    tool = _tool(ActionSpec("post", "d", copy.deepcopy(union)))["inputSchema"]
+    assert tool["type"] == "object" and "properties" not in tool
+    for branch in tool["anyOf"]:
+        assert branch["type"] == "object" and branch["properties"]["turn_id"] == TURN_ID
+        assert branch["required"][-1] == "turn_id"
+    assert tool["anyOf"][0]["required"] == ["kind", "turn_id"]
+    oneof = _tool(ActionSpec("post", "d", {"oneOf": [{"type": "object"}]}))["inputSchema"]
+    assert oneof["oneOf"][0]["required"] == ["turn_id"]
+    clash = {"anyOf": [{"type": "object"}, {"properties": {"turn_id": {}}}]}
+    with pytest.raises(ValueError, match="turn_id"):
+        _tool(ActionSpec("post", "d", clash))
+
+
+def test_tool_accepts_the_public_board_template_schema() -> None:
+    from loop.core import ActionSpec
+    from loop.kit import PublicBoard
+    from loop.mcp import _tool
+
+    board = PublicBoard("template", {"offer": {"item": ["wheat", "ore"], "price": [1, 2]}})
+    tool = _tool(ActionSpec("post", "d", board.schema))["inputSchema"]
+    assert all(b["required"][-1] == "turn_id" for b in tool["anyOf"]) and "properties" not in tool
+
+
+@pytest.mark.parametrize(("body", "status"), [
+    ({}, 400), ({"id": 1}, 400), ({"id": 1, "method": 5}, 400), ({"method": 5}, 400),
+    ({"jsonrpc": "2.0", "method": "notifications/initialized"}, 202),
+    ({"jsonrpc": "2.0", "id": 1, "result": {}}, 202),
+    ({"jsonrpc": "2.0", "id": 1, "error": {"code": -1, "message": "x"}}, 202),
+])
+async def test_only_true_notifications_and_responses_get_202(body: dict, status: int) -> None:
+    from loop.mcp import MCPBridge
+
+    async with asyncio.timeout(30), MCPBridge() as bridge, httpx.AsyncClient() as client:
+        bridge.register("p1", _seat(_kernel(), "p1"))
+        resp = await _rpc(client, bridge.local_url("p1"), body)
+        assert resp.status_code == status
+        if status == 400:
+            assert resp.json()["error"]["code"] == -32600
+
+
+async def test_deeply_nested_json_is_a_parse_error_not_a_500() -> None:
+    from loop.mcp import MCPBridge
+
+    async with asyncio.timeout(30), MCPBridge() as bridge, httpx.AsyncClient() as client:
+        bridge.register("p1", _seat(_kernel(), "p1"))
+        url = bridge.local_url("p1")
+        resp = await client.post(url, content=b"[" * 200_000, headers=HEADERS)
+        assert resp.status_code == 400 and resp.json()["error"]["code"] == -32700
+        assert (await _rpc(client, url, INIT)).status_code == 200
+
+
+async def test_oversized_body_is_413_with_a_jsonrpc_error() -> None:
+    from loop.mcp import MCPBridge
+
+    async with asyncio.timeout(30), MCPBridge() as bridge, httpx.AsyncClient() as client:
+        bridge.register("p1", _seat(_kernel(), "p1"))
+        resp = await client.post(bridge.local_url("p1"), content=b" " * (2 * 1024 * 1024),
+                                 headers=HEADERS)
+        assert resp.status_code == 413 and resp.json()["error"]["code"] == -32600
+
+
+@pytest.mark.parametrize("raw", [0, False, [], "", [1]])
+async def test_falsy_or_non_dict_arguments_are_invalid_params(raw: Any) -> None:
+    from loop.mcp import MCPBridge
+
+    async with asyncio.timeout(30), MCPBridge() as bridge, httpx.AsyncClient() as client:
+        bridge.register("p1", _seat(_kernel(), "p1"))
+        resp = await _rpc(client, bridge.local_url("p1"), {
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "await_turn", "arguments": raw}})
+        assert resp.json()["error"]["code"] == -32602
+
+
+async def test_null_or_absent_arguments_mean_empty_and_await_turn_rejects_unknown_keys() -> None:
+    from loop.mcp import MCPBridge
+
+    port = RecordingPort()
+    async with asyncio.timeout(30), MCPBridge() as bridge, httpx.AsyncClient() as client:
+        bridge.register("p1", port)
+        url = bridge.local_url("p1")
+        for params in ({"name": "await_turn", "arguments": None}, {"name": "await_turn"}):
+            resp = await _rpc(client, url, {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                            "params": params})
+            assert json.loads(resp.json()["result"]["content"][0]["text"])["status"] == "waiting"
+        out, _ = await _call(client, url, "await_turn", {"cursor": 0, "turn_id": "x", "z": 1})
+        assert out["code"] == "schema_invalid" and len(port.holds) == 2
+
+
+async def test_huge_cursor_is_clamped_to_sys_maxsize() -> None:
+    import sys
+
+    from loop.core import ObsBatch
+    from loop.mcp import MCPBridge
+
+    seen: list[int] = []
+
+    class Port(RecordingPort):
+        async def observe(self, seat_id: str, cursor: int, timeout_s: float = 0.0) -> Any:
+            seen.append(cursor)
+            return ObsBatch("waiting", 0, None, ())
+
+    async with asyncio.timeout(30), MCPBridge() as bridge, httpx.AsyncClient() as client:
+        bridge.register("p1", Port())
+        await _call(client, bridge.local_url("p1"), "await_turn", {"cursor": 10**30})
+    assert seen == [sys.maxsize]
+
+
+async def test_local_url_follows_the_bind_host() -> None:
+    from loop.mcp import MCPBridge
+
+    async with asyncio.timeout(30), MCPBridge(host="0.0.0.0") as bridge:
+        bridge.register("p1", RecordingPort())
+        tok = bridge._tokens["p1"]
+        assert bridge.local_url("p1") == f"http://127.0.0.1:{bridge.port}/mcp/{tok}"
+        for host, want in (("", "127.0.0.1"), ("::", "[::1]"), ("::1", "[::1]"),
+                           ("127.0.0.2", "127.0.0.2")):
+            bridge.host = host
+            assert bridge.local_url("p1") == f"http://{want}:{bridge.port}/mcp/{tok}"
+
+
+def test_scrub_file_scrubs_the_bare_token(tmp_path: Path) -> None:
+    from loop.mcp import scrub_file, scrub_text
+
+    tok = "AbC-dEf_0123456789AbC-dEf_0123456789AbC"
+    src = tmp_path / "t.json"
+    src.write_text(json.dumps({"x": f"bare {tok} and https://h/mcp/{tok}"}))
+    scrub_file(src, tmp_path / "o.json", tok)
+    assert tok not in (tmp_path / "o.json").read_text()
+    assert scrub_text(f"a{tok}b", tok) == "a<REDACTED>b" and scrub_text("x", "") == "x"
