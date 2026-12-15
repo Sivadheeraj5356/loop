@@ -25,6 +25,8 @@ from typing import Any
 
 import pytest
 
+from loop import __version__
+
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = ROOT / "examples" / "sealed_bid.py"
 LOOP = Path(sys.executable).parent / "loop"
@@ -139,7 +141,7 @@ def test_runs_layout_has_job_config_result_log_and_sealed_trial(job_root: Path) 
     assert sorted(p.name for p in job_dir.iterdir()) == [
         "config.json", "job.log", "result.json", "trial-000"]
     config = json.loads((job_dir / "config.json").read_text())
-    assert config["job_id"] == job_dir.name and config["loop_version"] == "0.2.0.dev0"
+    assert config["job_id"] == job_dir.name and config["loop_version"] == __version__
     assert config["contract"]["name"] == "sealed_bid"
     (planned,) = config["trials"]
     assert planned["seed"] == 42 and planned["trial_id"] == "trial-000"
@@ -153,13 +155,13 @@ def test_runs_layout_has_job_config_result_log_and_sealed_trial(job_root: Path) 
     assert sorted(p.name for p in (trial_dir / "seats").iterdir()) == ["seat_0", "seat_1"]
     sealed = json.loads((trial_dir / "result.json").read_text())
     assert sealed["artifacts"] == ["events.jsonl"], "artifact refs as of the seal"
-    assert sealed["provenance"]["loop_version"] == "0.2.0.dev0"
+    assert sealed["provenance"]["loop_version"] == __version__
     assert sealed["provenance"]["trial"]["seed"] == 42
     assert not list(job_root.rglob("*.tmp"))
 
 
-def test_version_is_0_2_0_dev0(tmp_path: Path) -> None:
-    assert "0.2.0.dev0" in _loop(tmp_path, "--version").stdout
+def test_version_matches_package_version(tmp_path: Path) -> None:
+    assert __version__ in _loop(tmp_path, "--version").stdout
 
 
 def test_inspect_accepts_job_id_job_dir_and_trial_dir(job_root: Path) -> None:
