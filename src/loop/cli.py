@@ -36,7 +36,6 @@ TEMPLATES = {"figgie": (4, "# [params]\n# seats = 4  # 4 or 5\n# rounds = 1\n# t
              "pit": (4, "[params]  # loop run pit --set max_actions=200\nseats = 4  # 3..5\n"
                         "duration_s = 30.0  # wall-clock floor\nmax_actions = 60")}
 SCAFFOLD_TOML = '[contract]\nid = "{name}"\nversion = "0.1.0"\nseats = {seats}\n{params}\n'
-
 MCP_SEATS = ("exec:", "harbor:", "claude-code")  # seats that play over the MCP bridge
 
 STYLES = """Three contract styles; all pause (--stop-at), resume (--from), replay and export alike:
@@ -49,12 +48,14 @@ async callable; loop.core.random_seat is the reference. Whenever obs.action_toke
 owes a move; ack.status is accepted|rejected (ack.code, ack.reason); stop at obs.status "ended".
     from __future__ import annotations
     import asyncio
+    import random
     from loop.core import OBSERVE_SEC, random_payload
 """
 
 app = typer.Typer(add_completion=False, no_args_is_help=True, help=(
     "Run multi-agent contracts — executable games and mechanisms with deterministic rules,"
-    " sealed trials, and lens-enforced privacy."))
+    " sealed trials, and lens-enforced privacy. Quickstart: loop init pit && loop run pit"
+    " -s 4@policy:random · Full reference: loop kit --llms"))
 
 
 @dataclasses.dataclass(frozen=True)
@@ -76,7 +77,7 @@ def _fail(message: str) -> typer.Exit:
 @app.callback(invoke_without_command=True)
 def _root(version: Annotated[bool, Opt("--version", "-V", help="Show version.")] = False) -> None:
     if version:
-        typer.echo(f"loop {__version__} (package: loops-cli)")
+        typer.echo(f"loop {__version__} (package: loops-cli; python: {sys.executable})")
 
 
 def _contracts(path: Path) -> list[Path]:
@@ -382,8 +383,7 @@ def _run_contract(path: Path, opts: RunOpts, *plan: Any) -> list[Outcome]:
                      else ex.format_aggregate_lines(ex.aggregate_metrics(rows))):
             _say(line)
         lens = "kernel" if any(o.status == "error" for o in outcomes) else "public"
-        _say(f"Next: loop inspect {job_dir.name} --lens {lens}")
-        _say(f"View: loop view {job_dir.name} --open")
+        _say(f"Next: loop inspect {(j := job_dir.name)} --lens {lens}\nView: loop view {j} --open")
         if any(o.fault == "infra" for o in outcomes):
             _say(f"Log:  {job_dir}/job.log")
     return outcomes
@@ -454,8 +454,8 @@ def run(
 def inspect(target: Target, as_json: AsJson = False,
             lens: Annotated[str, Opt(help="public | seat:<id> | kernel")] = "public",
             summary: Annotated[bool, Opt("--summary", help="Compact metrics & counts.")] = False,
-            raw: Annotated[bool, Opt("--raw", help="Raw JSON lines per event.")] = False) -> None:
-    """Show a job's trials (or one trial) through a visibility lens."""
+            raw: Annotated[bool, Opt("--raw", help="Full uncollapsed text.")] = False) -> None:
+    """Show a job's trials (or one trial) through a lens: --raw full text, --json one JSON."""
     from loop import export as ex
     try:
         job, trial_dirs = store.trial_dirs(store.find_run(RUNS, target))

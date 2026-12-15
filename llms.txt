@@ -2,6 +2,8 @@
 
 > Open-source runtime + CLI (`pip install loops-cli`, command `loop`) for multi-agent **contracts**: executable games and mechanisms with deterministic rules. Every run is a sealed, seeded **trial** under `./runs/<job_id>/<trial_id>/`; agents occupy **seats**; every read goes through a **lens**.
 
+Which Python? `loop --version` prints the exact `python:` path where `loop` is installed (handy after `uv tool install loops-cli`: SDK/RL/adapter scripts must run on that interpreter); or `pip install loops-cli` into your project venv.
+
 ## Mental model
 
 - **Contract**: a Python class (a `.py` file, or a dir with `contract.py` + optional `contract.toml [params]`). It declares seats, the tools each seat may call, and how actions change state. Exactly one contract class per file.
@@ -75,9 +77,9 @@ class Floor(LiveContract):
 
 `state.tick` counts accepted actions, so `--stop-at action=N` pauses after the Nth action and `--from` resumes. Optional hooks: `setup`, `opening`, `active(state)` (default: every seat), `phase_actions`, `legal`, `on_timeout(state, rng, emit) -> Outcome` (default `{"actions": state.tick}`). Use `SeatSpec(..., on_no_action="env_managed")` when a silent seat is legal. Full example: `examples/pit.py` (`loop init pit`).
 
-### Raw Environment / adapter
+### Raw Environment
 
-Implement `seats(params)`, `async start(ctx)`, `action_specs(seat_id)`, `awaiting(seat_id)`, `async act(seat_id, action_id, name, payload) -> ActionAck`, `async wait(ctx) -> Outcome`, `async close(ctx)`; add `save_state()`/`restore_state(d)` for pause/resume. See `examples/sealed_bid.py`. To wrap an upstream repo without porting it: `loop.adapter.run_adapted_trial("repo/run.py:main", trial_dir, params=..., seed=...)` runs it in a scrubbed subprocess speaking a 3-message JSONL protocol (`event`, `complete`, `outcome`).
+Implement `seats(params)`, `async start(ctx)`, `action_specs(seat_id)`, `awaiting(seat_id)`, `async act(seat_id, action_id, name, payload) -> ActionAck`, `async wait(ctx) -> Outcome`, `async close(ctx)`; add `save_state()`/`restore_state(d)` for pause/resume. See `examples/sealed_bid.py`. To wrap an existing repo instead, see "Wrapping External Repos" below.
 
 ## Conventions
 
@@ -97,53 +99,141 @@ Implement `seats(params)`, `async start(ctx)`, `action_specs(seat_id)`, `awaitin
 
 ## Seats (`-s [N@]AGENT`, repeatable, bound in seat order)
 
-| Agent | Meaning |
-|---|---|
-| `policy:random` | uniform random legal-schema action; $0 smoke test |
-| `py=<mod>:<fn>` | `async def fn(seat_id, port, rng)`; cwd on `sys.path`; see `loop kit` |
-| `human` | play at this terminal (`<tool> <json>`) |
-| `claude-code:<model>` | `claude -p` on a Claude subscription over MCP (`loop doctor claude`) |
-| `anthropic/<m>[?thinking=adaptive&effort=low]` | native Anthropic Messages API |
-| `openai/<m>` | native OpenAI Responses API |
-| `litellm/openrouter/<m>` | any LiteLLM route, e.g. OpenRouter |
-| `litellm/hosted_vllm/<m>` | your own vLLM server via LiteLLM |
-| `exec:<cmd>` | local process speaking MCP at `$LOOP_MCP_URL` (needs `--unsafe-host-seats` if the contract has free text) |
-| `harbor:<agent>[@<env>][=<model>]` | a Harbor CLI agent in a sandbox (`loop doctor harbor`) |
+| Agent | Meaning | Env / Auth |
+|---|---|---|
+| `policy:random` | uniform random legal-schema action; $0 smoke test | none |
+| `py=<mod>:<fn>` | `async def fn(seat_id, port, rng)`; cwd on `sys.path`; see `loop kit` | none |
+| `human` | play at this terminal (`<tool> <json>`) | none |
+| `claude-code:<model>` | `claude -p` on a Claude subscription over MCP | `claude` logged in; `loop doctor claude` (`ANTHROPIC_API_KEY` is stripped) |
+| `anthropic/<m>[?thinking=adaptive&effort=low]` | native Anthropic Messages API | `ANTHROPIC_API_KEY` |
+| `openai/<m>` | native OpenAI Responses API | `OPENAI_API_KEY` |
+| `litellm/openrouter/<m>` | any LiteLLM route, e.g. OpenRouter | `OPENROUTER_API_KEY` (or the route's own key) |
+| `litellm/hosted_vllm/<m>` | your own vLLM server via LiteLLM | `HOSTED_VLLM_API_BASE` (+ optional `HOSTED_VLLM_API_KEY`) |
+| `exec:<cmd>` | local process speaking MCP at `$LOOP_MCP_URL` (`$LOOP_SEAT_ID`) | `--unsafe-host-seats` if the contract has free text |
+| `harbor:<agent>[@<env>][=<model>]` | a Harbor CLI agent in a sandbox | Docker + `harbor`; `loop doctor harbor`; the model's provider key in your shell |
+
+Scaling: `loop` imposes **no global seat cap**. Seat count comes solely from the contract's `seats(params)` (50 or 250+ seats work: `-s 250@policy:random`); `-n` / `--n-concurrent` scale parallel trials, `--cloud` gives each trial its own remote worker.
+
+## Wrapping External Repos (SocialGym, etc.)
+
+| | Pattern A: `loop.adapter.run_adapted_trial` | Pattern B: thin `TurnContract`/`LiveContract` wrapper |
+|---|---|---|
+| Where the game runs | the external repo's own venv, in a subprocess (credentials scrubbed) | in `loop`'s process: your `contract.py` imports the game |
+| Who drives seats | your `complete_fn(seat, request) -> dict` (no `loop run -s`) | `loop run -s ...` (every seat kind above) |
+| You get | sealed `events.jsonl` + `result.json`: `loop inspect`/`view`/`export` work | everything: `-s`, `--cloud`, `--swap`, `--stop-at`/`--from`, `-n` |
+
+Pattern A, child side (runs in the external venv; stdlib + that repo only, never imports `loop`). Entry signature `run(host, params, seed)`, sync or `async`; `host.event(kind, data, *, vis="public" | "kernel" | [seat_id, ...], seat=None)`, `host.complete(seat, request) -> dict` (blocks for the parent's reply), `host.outcome(status="completed", metrics=None, *, fault=None, reason="")` (send exactly one; then return).
+
+```python
+# ext_shim.py: runs INSIDE the external repo's venv
+import random
+
+def run(host, params, seed):
+    rng = random.Random(seed)
+    secret = {s: rng.randint(1, 9) for s in ("seat_0", "seat_1")}
+    host.event("deal", {"n_seats": 2})  # vis="public" by default
+    for s, v in secret.items():
+        host.event("card", {"value": v}, vis=[s])  # private to that seat
+    picks = {}
+    for s in secret:  # blocks until the parent's complete_fn answers
+        reply = host.complete(s, {"messages": [{"role": "user", "content": f"card={secret[s]}"}]})
+        picks[s] = int(reply["guess"])
+        host.event("guess", {"guess": picks[s]}, seat=s)
+    win = max(picks, key=lambda s: (picks[s] == secret[s], s))
+    host.outcome("completed", {"winner": int(win[-1]), "rounds": params.get("rounds", 1)},
+                 reason=f"{win} wins")  # metrics flat + numeric
+```
+
+Pattern A, parent side (runs on `loop`'s Python). Signature: `run_adapted_trial(target, trial_dir, complete_fn=None, *, params=None, seed=0, python_bin=sys.executable, entry="run", cwd=None, env=None, timeout_sec=60.0, stop_wait_sec=2.0, contract=None, branch="main", provenance=None) -> Outcome`. `target` is `"module:fn"` (imported with `cwd` on `sys.path`) or `"path/file.py:fn"`.
+
+```python
+# drive.py: seals runs/ext-0/trial-000, then `loop inspect latest --lens seat:seat_0`
+import asyncio, sys
+from pathlib import Path
+from loop.adapter import run_adapted_trial
+
+async def complete(seat: str, request: dict) -> dict:  # your model call; must return a dict
+    return {"guess": len(request["messages"][0]["content"]) % 9 + 1}
+
+out = asyncio.run(run_adapted_trial(
+    "ext_shim:run", Path("runs/ext-0/trial-000"), complete,
+    params={"rounds": 1}, seed=7,
+    python_bin=sys.executable,  # e.g. "../SocialGym/.venv/bin/python"
+    cwd=".", timeout_sec=600, contract="ext"))
+print(out.status, out.metrics, out.reason)
+```
+
+Each `complete` lands in `seats/<seat>/calls.jsonl`; a nonzero exit after `completed`, a timeout or a bad protocol line seals `error`/`void` with a reason. Pattern B: keep the external engine as a library and expose its moves as `Action` classes; `step`/`on_action` call into it and `emit` what each seat may see.
 
 ## RLVR / TITO training
 
-```python
-import asyncio, json
-from pathlib import Path
-from transformers import AutoTokenizer
-from loop import load_contract, store
-from loop.core import Trial, random_seat, run_trial
-from loop.rl import harvest, make_rl_seat
-# first: vllm serve Qwen/Qwen3-8B --enable-prefix-caching
-tok, Pit, job = AutoTokenizer.from_pretrained("Qwen/Qwen3-8B"), load_contract("examples/pit.py"), Path("runs/rl-0")
+`make_rl_seat(encode, parse_action, *, trial_dir, endpoint=None, model="", sampling=None, tinker_fn=None, transport=None, api_key=None, system_prompt=SYSTEM, max_turns=8)` returns one seat runner (shareable across seats for self-play). `encode(text) -> list[int]`; `parse_action(text, completion_ids) -> (tool, payload) | None` (None = "Invalid format", retried up to `max_turns`). Exactly one of `endpoint` (vLLM) or `tinker_fn(prompt_ids, sampling) -> {"completion_ids", "logprobs", "text"}` (Tinker). `transport=httpx.MockTransport(...)` tests at $0 offline.
 
-def parse(text, ids):  # 'bid {"count": 2, "commodity": "wheat"}' -> (tool, payload) | None
+vLLM wire shape: `POST {endpoint}/completions` (`endpoint` ends in `/v1`) with `{"model", "prompt": [token ids], "return_token_ids": true, "logprobs": 0, **sampling}`; the response must carry `choices[0].text`, `choices[0].token_ids`, `choices[0].logprobs.token_logprobs` (same length), optionally echoed `prompt_token_ids` (must match) and `weight_version` (or `x-weight-version` header; falls back to `model`). Retries 408/429/5xx with `Retry-After`.
+
+Each turn appends a row to `seats/<id>/turns.jsonl`: `prompt_ids`, `completion_ids`, `logprobs`, `weight_version`, `action_ids`, `obs_range`. Prompts are append-only (prefix continuity checked every turn). `harvest(job_dir, reward_fn)` reads every sealed trial dir and returns rows `{trial_id, status, fault, metrics, reason, seats: {seat_id: [turn rows]}, turns: [all turns], terminal_reward}`; `reward_fn(result_json_dict)` runs on `completed` trials only (else `terminal_reward=None`). `Trial(trial_id, contract, params, seed, branch, seats, from_state=None, tags={})`; `run_trial(env, trial, runners, sink, *, trial_timeout_sec=60.0, ...)`; seal with `store.write_result(tdir, out)`.
+
+```python
+# rl_smoke.py: $0 offline; a byte tokenizer + httpx.MockTransport stand in for vLLM
+import asyncio, json, random
+from pathlib import Path
+import httpx
+from loop import store
+from loop.core import Outcome, SeatSpec, Trial, run_trial
+from loop.kit import Action, ContractState, TurnContract
+from loop.rl import harvest, make_rl_seat
+
+class Pick(Action):
+    """Pick a number 0..9; the higher pick wins."""
+    n: int
+
+class Duel(TurnContract):  # two-seat self-play
+    name, actions, State = "duel", (Pick,), ContractState
+    def seats(self, params):
+        return (SeatSpec("seat_0", "player"), SeatSpec("seat_1", "player"))
+    def step(self, state, actions, rng, emit):
+        a, b = actions["seat_0"].n, actions["seat_1"].n
+        return Outcome("completed", None, {"score_seat_0": float(a > b), "score_seat_1": float(b > a)})
+
+encode = lambda text: list(text.encode("utf-8"))  # GPU: AutoTokenizer.from_pretrained(m).encode
+
+def fake_vllm(request: httpx.Request) -> httpx.Response:
+    body = json.loads(request.content)  # {"model", "prompt": [ids], "return_token_ids": true, ...}
+    text = f'pick {{"n": {random.Random(str(body["prompt"])).randint(0, 9)}}}'
+    ids = encode(text)
+    return httpx.Response(200, json={"model": body["model"], "choices": [{
+        "text": text, "token_ids": ids, "logprobs": {"token_logprobs": [-0.5] * len(ids)}}]})
+
+def parse(text, ids):  # 'pick {"n": 3}' -> ("pick", {"n": 3}) | None
     name, _, raw = text.strip().partition(" ")
     try: return name, json.loads(raw or "{}")
     except ValueError: return None
 
-async def one(i):
-    tdir, seats = job / f"trial-{i:03d}", tuple((f"seat_{k}", "rl" if k == 0 else "policy:random") for k in range(4))
+async def one(job, i):
+    tdir = job / f"trial-{i:03d}"
     tdir.mkdir(parents=True)
-    rl = make_rl_seat(tok.encode, parse, trial_dir=tdir, endpoint="http://localhost:8000/v1",
-                      model="Qwen/Qwen3-8B", sampling={"max_tokens": 48, "temperature": 1.0})
-    runners = {s: rl if a == "rl" else random_seat for s, a in seats}
+    seat = make_rl_seat(encode, parse, trial_dir=tdir, endpoint="http://vllm.local/v1", model="m",
+                        sampling={"max_tokens": 16, "temperature": 1.0},
+                        transport=httpx.MockTransport(fake_vllm))  # drop transport= for live vLLM
+    seats = (("seat_0", "rl"), ("seat_1", "rl"))
     with store.EventWriter(tdir / store.EVENTS_FILE) as log:
-        out = await run_trial(Pit(), Trial(tdir.name, "pit", {"max_actions": 40}, i, "main", seats), runners, log.append)
-    store.write_result(tdir, out)  # seal: result.json is written last
+        out = await run_trial(Duel(), Trial(tdir.name, "duel", {}, i, "main", seats),
+                              {"seat_0": seat, "seat_1": seat}, log.append, trial_timeout_sec=1800)
+    store.write_result(tdir, out)  # seal last: harvest() skips trials without result.json
 
-async def main(): await asyncio.gather(*(one(i) for i in range(8)))
-asyncio.run(main())
-rows = harvest(job, lambda r: float(r["metrics"]["best_suit_seat_0"]))  # terminal_reward on completed only
-# each row: status, metrics, terminal_reward, turns=[{prompt_ids, completion_ids, logprobs, action_ids, ...}]
+async def main(job):
+    await asyncio.gather(*(one(job, i) for i in range(4)))
+
+job = Path("runs/rl-smoke")
+asyncio.run(main(job))
+rows = harvest(job, lambda res: res["metrics"])  # reward_fn gets the result.json dict
+for row in rows:  # self-play: pair each seat's own turns with its own metric
+    for seat_id, turns in row["seats"].items():
+        reward = row["metrics"][f"score_{seat_id}"] if row["status"] == "completed" else None
+        print(row["trial_id"], seat_id, len(turns), reward)
 ```
 
-The RL seat is token-in/token-out (append-only prefix, checked continuity) and writes `seats/<id>/turns.jsonl`; `tinker_fn=` replaces `endpoint=` for Tinker. `loop.rl` never imports `litellm`.
+GPU run: `vllm serve Qwen/Qwen3-8B --enable-prefix-caching`, then `encode = AutoTokenizer.from_pretrained("Qwen/Qwen3-8B").encode`, `endpoint="http://localhost:8000/v1"`, `model="Qwen/Qwen3-8B"`, no `transport=`. Any contract works (`load_contract("pit/contract.py")` after `loop init pit`; mix `random_seat` from `loop.core` for opponents). `loop.rl` never imports `litellm`.
 
 ## CLI
 
@@ -156,7 +246,9 @@ loop run ./figgie -s 4@policy:random --cloud modal -n 32 --n-concurrent 16   # a
 loop run ./figgie -s 4@policy:random --stop-at tick=5      # LiveContract: --stop-at action=N
 loop run ./figgie -s 4@policy:random --from runs/<job>/trial-000 -n 4   # branch from state.json
 loop run suite.toml -s 4@policy:random            # contracts = ["a.py", "b/"]
-loop inspect latest --lens public --summary       # --lens seat:seat_0 | kernel, --json, --raw
+loop inspect latest --lens public --summary       # --lens seat:seat_0 | kernel
+loop inspect latest --raw                         # full uncollapsed human text (not JSONL)
+loop inspect latest --json                        # one machine-readable JSON object
 loop view latest --open                           # offline HTML replay (public | seat:<id>)
 loop export atif latest -o traj.json              # validated ATIF-v1.8
 loop kit                                          # authoring kit; --json; --llms prints this file

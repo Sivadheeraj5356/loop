@@ -12,9 +12,9 @@ it arrives, exactly like the real pit. `[params]`: `seats = 3..5` (default 4), `
 - `cancel()` withdraws your open shout. `corner()` rings the bell once you hold all 9 cards of one
   commodity: the first corner wins. No corner by the bell (`duration_s`/`max_actions`): no winner.
 
-    loop run examples/pit.py -s 4@policy:random --seed 7
-    loop run examples/pit.py -s 4@policy:random --stop-at action=20   # pause: writes state.json
-    loop run examples/pit.py -s 4@policy:random --from runs/<job>/trial-000
+    loop run pit -s 4@policy:random --seed 7
+    loop run pit -s 4@policy:random --stop-at action=20   # pause: writes state.json
+    loop run pit -s 4@policy:random --from runs/<job>/trial-000
 """
 
 from __future__ import annotations

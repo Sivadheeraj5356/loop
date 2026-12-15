@@ -117,8 +117,9 @@ def bundled_text(packaged: str, in_repo: str) -> str:
 
 def find_run(runs: Path, target: str) -> Path:
     """Resolve a job name, job directory, trial directory or `latest` to that directory."""
-    if target == "latest":  # job ids start with a UTC timestamp, so the last is the latest
-        target = max((p.name for p in runs.glob("*") if p.is_dir()), default="")
+    if target == "latest":  # newest job by mtime (its own or a direct child's), then by name
+        target = max(((max(c.stat().st_mtime_ns for c in (p, *p.iterdir())), p.name)
+                      for p in runs.glob("*") if p.is_dir()), default=(0, ""))[1]
     found = next((p for p in (runs / target, Path(target)) if target and p.is_dir()), None)
     if found is None:
         raise ValueError(f"no such job or trial under ./{runs}: {target or 'latest'}")
@@ -178,8 +179,7 @@ def no_nan(token: str) -> Any:
 
 def read_state(path: Path) -> dict[str, Any]:
     """Load and validate `state.json` from a file path or a paused trial directory."""
-    p = Path(path)
-    target = p / STATE_FILE if p.is_dir() else p
+    target = p / STATE_FILE if (p := Path(path)).is_dir() else p
     if not target.is_file():
         raise ValueError(f"state file not found: {target}")
     try:

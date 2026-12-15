@@ -114,7 +114,7 @@ Cloud workers receive only allowlisted model-provider API keys/endpoints (`ANTHR
 ## Commands
 
 - `loop run <path|suite.toml>` — execute contracts into `./runs/<job_id>/<trial_id>/` (supports `--set k=v`, `claude-code:<model>`, `?thinking=...&effort=...`)
-- `loop inspect <target>` — inspect a job or trial through `public`, `seat:<id>`, or `kernel` lens (`--summary` with cross-trial stats, `--raw`, `--json`)
+- `loop inspect <target>` — inspect a job or trial through `public`, `seat:<id>`, or `kernel` lens (`--summary` with cross-trial stats, `--raw` full uncollapsed text, `--json` machine-readable JSON)
 - `loop view <target>` — render an offline interactive HTML Replay Studio (`--open` launches in browser; shows thinking/calls on `seat:<id>`)
 - `loop export atif <target>` — export validated Harbor `ATIF-v1.8` trajectories
 - `loop kit` — the 3 contract styles and 4 helpers with copyable snippets (`--json` for tools, `--llms` for the full agent reference)
@@ -122,6 +122,8 @@ Cloud workers receive only allowlisted model-provider API keys/endpoints (`ANTHR
 - `loop doctor [harbor|claude]` — verify local Harbor / Docker or Claude Code subscription prerequisites
 
 ## Status
+
+`v0.2.9` makes `latest` pick the newest job by modification time (custom dirs like `runs/rl-0` no longer shadow new runs), prints the interpreter path in `loop --version`, and grows `llms.txt` with runnable recipes for wrapping external repos (`loop.adapter`) and $0 offline RL (`make_rl_seat` + `httpx.MockTransport` + `harvest()`), plus per-seat auth env vars.
 
 `v0.2.8` adds `LiveContract` (continuous real-time contracts, with the classic **Pit** starter), renames `TickKit` to `TurnContract` (the old names stay as aliases), a public `loop.load_contract()`, a bundled `llms.txt` (`loop kit --llms`) and smarter `loop init`. `v0.2.7` implements the complete 11-module `loop` core runtime (`SPEC-LOOP-CORE` v8.0) with a redesigned offline HTML Replay Studio (`viewer.html`: executive strip, `Timeline | Metrics | Agent` tabs, burst folding, shape-aware book/matrix cards, paired agent turns), Rich TTY terminal output + `stdout.log` agent digests + action tallies, built-in `claude-code:<model>` subscription seats, `--set k=v` overrides, `phase_actions()`, and three classic starter contracts (`figgie`, `mafia`, `pandemic`).
 

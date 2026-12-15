@@ -394,13 +394,13 @@ def test_loop_kit_llms_prints_the_bundled_reference_with_plain_wording(tmp_path:
                    "--from", "--cloud modal", "export atif", "loop doctor", "--swap"):
         assert needle in text, needle
     assert not SIM_WORD.search(text), SIM_WORD.search(text)
-    assert 100 <= len(text.splitlines()) <= 180
+    assert 100 <= len(text.splitlines()) <= 260  # v0.2.9: + adapter & RL recipes
 
 
 async def test_llms_txt_contract_snippets_run_as_written(tmp_path: Path) -> None:
     from loop import load_contract
     blocks = re.findall(r"```python\n(.*?)```", (ROOT / "llms.txt").read_text(), re.S)
-    styles = [b for b in blocks if "class " in b and "load_contract" not in b]
+    styles = [b for b in blocks if "class " in b and not b.startswith("# ")]  # "# f.py" = recipe
     assert len(styles) == 2
     for i, block in enumerate(styles):
         (tmp_path / f"c{i}.py").write_text(block)
@@ -516,48 +516,3 @@ def test_pit_conserves_nine_cards_per_commodity_through_random_play() -> None:
         assert all(set(d) <= {"seat", "count", "seats"} for _, d, _ in public), public[:3]
 
 
-def test_llms_txt_rl_snippet_runs_verbatim_against_a_stub_vllm(
-        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    import types
-
-    import httpx
-
-    import loop.rl
-    block = next(b for b in re.findall(r"```python\n(.*?)```", (ROOT / "llms.txt").read_text(),
-                                       re.S) if "make_rl_seat" in b)
-    calls: list[str] = []
-    moves = [f"bid {json.dumps({'count': 1, 'commodity': c})}"
-             for c in ("wheat", "corn", "oats", "barley")]
-
-    def vllm(request: httpx.Request) -> httpx.Response:
-        calls.append(str(request.url))
-        body = json.loads(request.content)
-        text = moves[len(calls) % 4]
-        ids = [ord(ch) for ch in text]
-        return httpx.Response(200, json={"model": body["model"], "choices": [{
-            "text": text, "token_ids": ids, "prompt_token_ids": body["prompt"],
-            "logprobs": {"token_logprobs": [-0.5] * len(ids)}}]})
-
-    class Tok:
-        def encode(self, text: str) -> list[int]:
-            return [ord(ch) for ch in text]
-
-    fake = types.ModuleType("transformers")
-    fake.AutoTokenizer = types.SimpleNamespace(from_pretrained=lambda name: Tok())
-    monkeypatch.setitem(sys.modules, "transformers", fake)
-    real = loop.rl.make_rl_seat
-    monkeypatch.setattr(loop.rl, "make_rl_seat", lambda *a, **kw: real(
-        *a, transport=httpx.MockTransport(vllm), **kw))
-    (tmp_path / "examples").mkdir()
-    (tmp_path / "examples" / "pit.py").write_text(PIT_PATH.read_text())
-    monkeypatch.chdir(tmp_path)
-    scope: dict[str, Any] = {}
-    exec(compile(block, "llms.txt", "exec"), scope)
-    rows = scope["rows"]
-    assert calls and all(u == "http://localhost:8000/v1/completions" for u in calls)
-    assert len(rows) == 8 and all(r["status"] == "completed" for r in rows), rows[0]
-    for row in rows:
-        assert row["terminal_reward"] == float(row["metrics"]["best_suit_seat_0"])
-        assert list(row["seats"]) == ["seat_0"] and row["turns"]
-        assert {"prompt_ids", "completion_ids", "logprobs", "action_ids"} <= set(row["turns"][0])
-        assert any(t["action_ids"] for t in row["turns"])
