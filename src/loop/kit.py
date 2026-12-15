@@ -538,9 +538,9 @@ class LiveContract(_ContractKit):
     async def start(self, ctx: EnvContext) -> None:
         self._ctx, self._done = ctx, asyncio.get_running_loop().create_future()
         self._begin(ctx)
-        self._settle(None)  # before any seat may act: `--stop-at action=0`, resumed at the cap
+        self._kit_settle(None)  # before any seat acts: `--stop-at action=0`, resumed at the cap
 
-    def _settle(self, outcome: Outcome | None) -> None:  # close on an Outcome, pause or the cap
+    def _kit_settle(self, outcome: Outcome | None) -> None:  # close: an Outcome, pause or cap
         ctx, n = self._ctx, self.state.tick
         if outcome is None and ctx.boundary("action", n):
             outcome = Outcome("paused", None, {"action": n}, f"paused after action {n}")
@@ -553,14 +553,14 @@ class LiveContract(_ContractKit):
         n, emit = self.state.tick, self._ctx.emit
         outcome = self.on_action(self.state, seat_id, action, self._ctx.rng("action", n), emit)
         self.state.tick = n + 1
-        self._settle(outcome)
+        self._kit_settle(outcome)
 
     async def wait(self, ctx: EnvContext) -> Outcome:
         with contextlib.suppress(TimeoutError):  # shielded: an Outcome landing as the clock
             async with asyncio.timeout(self.duration_s):  # expires is kept, never overwritten
                 return await asyncio.shield(self._done)
         if not self._done.done():  # the clock ran out first: on_timeout, and the floor closes
-            self._settle(self.on_timeout(self.state, ctx.rng("timeout", self.state.tick), ctx.emit))
+            self._kit_settle(self.on_timeout(s := self.state, ctx.rng("timeout", s.tick), ctx.emit))
         return self._done.result()
 
 

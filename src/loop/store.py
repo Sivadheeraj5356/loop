@@ -93,8 +93,7 @@ def write_json(path: Path, obj: Any, sort: bool = True) -> None:
 
 def write_result(trial_dir: Path, outcome: Outcome,
                  provenance: dict[str, Any] | None = None) -> None:
-    """Seal the trial: outcome, provenance, files left behind; the last write into `trial_dir`.
-    Unsorted keys, so the contract's metric order survives the seal."""
+    """Seal the trial (outcome, provenance, files left): its last write, metric order kept."""
     artifacts = sorted(p.relative_to(trial_dir).as_posix() for p in trial_dir.rglob("*")
                        if p.is_file() and not p.name.startswith(RESULT_FILE))
     write_json(trial_dir / RESULT_FILE, {**dataclasses.asdict(outcome), "artifacts": artifacts,
@@ -153,11 +152,12 @@ def trial_view(trial_dir: Path, lens: str) -> dict[str, Any]:
     calls = {p.parent.name: read_jsonl(p) for p in logs if p.name == "calls.jsonl"}
     stdout = {p.parent.name: p.read_text(encoding="utf-8", errors="replace").splitlines()[-2000:]
               for p in logs if p.name == "stdout.log"}
-    result = read_result(trial_dir)
-    if result is not None:
+    if (result := read_result(trial_dir)) is not None:
         result = dataclasses.asdict(result) if lens == "kernel" else result.public()
-    view = {"trial_id": trial_dir.name, "result": result,
-            "events": [e.to_dict() for e in events], "calls": calls, "stdout": stdout}
+    real = {"reason": result["reason"]} if result and lens == "kernel" else {}  # end: public()
+    view = {"trial_id": trial_dir.name, "result": result, "calls": calls, "stdout": stdout,
+            "events": [e.to_dict() | ({"data": e.data | real} if e.kind == "trial.end" else {})
+                       for e in events]}
     return view if lens == "kernel" else json.loads(scrub_tokens(json.dumps(view)))
 
 
