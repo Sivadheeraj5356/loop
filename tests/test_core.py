@@ -296,8 +296,14 @@ def test_actionspec_fails_loudly_on_unsupported_json_schema(schema: dict) -> Non
     with pytest.raises(ValueError, match="(?i)schema|additionalProperties"):
         ActionSpec("act", "x", schema)
     with pytest.raises(ValueError):
-        ActionSpec("Bad-Name", "x", ADD_SCHEMA)
-    assert ActionSpec("add", "x", ADD_SCHEMA).json_schema == ADD_SCHEMA
+        ActionSpec("bad name!", "x", ADD_SCHEMA)
+    assert ActionSpec("submit-Bid_1", "x", ADD_SCHEMA).name == "submit-Bid_1"
+    with_defaults = {
+        "type": "object",
+        "title": "Bid",
+        "properties": {"amount": {"type": "integer", "minimum": 0, "default": 0, "examples": [10]}},
+    }
+    assert ActionSpec("bid", "x", with_defaults).json_schema == with_defaults
 
 
 async def test_emit_assigns_contiguous_global_seq_and_validates_vis() -> None:

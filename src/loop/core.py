@@ -78,8 +78,8 @@ class ActionSpec:
     json_schema: dict[str, Any]
 
     def __post_init__(self) -> None:
-        if not re.fullmatch(r"[a-z0-9_]{1,48}", self.name):
-            raise ValueError(f"action name must match [a-z0-9_]{{1,48}}: {self.name!r}")
+        if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", self.name):
+            raise ValueError(f"action name must match [a-zA-Z0-9_-]{{1,64}}: {self.name!r}")
         _check_schema(self.json_schema, f"{self.name}:$")
 
 
@@ -211,7 +211,8 @@ _TYPES: dict[str, tuple[type, ...]] = {
 }
 _SIZE_BOUNDS = {"string": ("minLength", "maxLength"), "array": ("minItems", "maxItems")}
 _KEYWORDS = {"type", "enum", "minimum", "maximum", "minLength", "maxLength", "items", "minItems",
-             "maxItems", "properties", "required", "additionalProperties", "title", "description"}
+             "maxItems", "properties", "required", "additionalProperties", "title", "description",
+             "default", "examples"}
 
 
 def _check_schema(schema: Any, path: str) -> None:
