@@ -30,15 +30,9 @@ from typing import Any
 
 import pytest
 
+from loop import cloud
 from loop.core import InfraError, Outcome, Trial, random_seat, run_trial
 from loop.store import EventWriter, read_result, write_result
-
-try:
-    from loop import cloud
-except ImportError:  # S7 red: the module does not exist yet
-    cloud = None  # type: ignore[assignment]
-
-pytestmark = pytest.mark.xfail(strict=True, reason="S7 red")
 
 ROOT = Path(__file__).resolve().parents[1]
 SEALED_BID = ROOT / "examples" / "sealed_bid.py"
@@ -142,6 +136,7 @@ def test_bundle_directory_contract_ships_helper_modules(tmp_path: Path) -> None:
         "from helpers import SEATS\nCONTRACT_SEATS = SEATS\n", encoding="utf-8")
     (contract / "__pycache__").mkdir()
     (contract / "__pycache__" / "helpers.cpython-312.pyc").write_bytes(b"\0junk")
+    (contract / ".env").write_text("ANTHROPIC_API_KEY=sk-never-shipped\n", encoding="utf-8")
     bundle = cloud.package_bundle(contract, _trial(1, "mygame"), {})
     files = _members(bundle["archive"])
     assert set(files) == {"contract.py", "helpers.py", "lib/rules.txt", "trial_spec.json"}
