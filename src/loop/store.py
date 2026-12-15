@@ -1,5 +1,6 @@
 """On-disk state under `runs/<job_id>/`: `config.json`, `result.json` and `job.log` per job;
-append-only `events.jsonl`, sealing `result.json` and `seats/<seat_id>/` per trial.
+append-only `events.jsonl`, sealing `result.json` and `seats/<seat_id>/` per trial; plus the
+read side: resolving a run directory and viewing a trial through a lens.
 
 A trial directory without `result.json` is by definition unfinished: the seal is written
 last, via a temp file and `os.replace`, so a crash can never leave a half-written result.
@@ -17,7 +18,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from loop.core import Event, Outcome
+from loop.core import Event, Outcome, redact
 
 EVENTS_FILE = "events.jsonl"
 RESULT_FILE = "result.json"
@@ -105,6 +106,39 @@ def read_result(trial_dir: Path) -> Outcome | None:
     return Outcome(raw["status"], raw["fault"], raw["metrics"], raw["reason"])
 
 
+def find_run(runs: Path, target: str) -> Path:
+    """Resolve a job name, job directory, trial directory or `latest` to that directory."""
+    if target == "latest":  # job ids start with a UTC timestamp, so the last is the latest
+        target = max((p.name for p in runs.glob("*") if p.is_dir()), default="")
+    found = next((p for p in (runs / target, Path(target)) if target and p.is_dir()), None)
+    if found is None:
+        raise ValueError(f"no such job or trial under ./{runs}: {target or 'latest'}")
+    return found.resolve()
+
+
+def trial_dirs(target: Path) -> tuple[str, list[Path]]:
+    """(job id, trial dirs) for a job directory or a single trial directory."""
+    target = Path(target).resolve()
+    if (target / EVENTS_FILE).is_file():
+        return target.parent.name, [target]
+    return target.name, sorted(p.parent for p in target.glob(f"*/{EVENTS_FILE}"))
+
+
+def trial_view(trial_dir: Path, lens: str) -> dict[str, Any]:
+    """One trial as seen through `lens`. Seat call logs appear only to that seat or kernel,
+    and only the kernel lens sees the raw log and the unprojected outcome."""
+    events = read_events(trial_dir / EVENTS_FILE)
+    if lens != "kernel":
+        events = redact(events, lens)
+    calls = {p.parent.name: read_jsonl(p) for p in sorted(trial_dir.glob("seats/*/calls.jsonl"))
+             if lens in ("kernel", f"seat:{p.parent.name}")}
+    result = read_result(trial_dir)
+    if result is not None:
+        result = dataclasses.asdict(result) if lens == "kernel" else result.public()
+    return {"trial_id": trial_dir.name, "result": result,
+            "events": [e.to_dict() for e in events], "calls": calls}
+
+
 def write_state(trial_dir: Path, *, contract: str, params: dict[str, Any], seed: int,
                 env_state: dict[str, Any], boundary: dict[str, Any] | None = None) -> Path:
     """Write a paused trial's `state.json` atomically (`allow_nan=False`)."""
@@ -143,6 +177,17 @@ def read_state(path: Path) -> dict[str, Any]:
             or not isinstance(raw["env_state"], dict)):
         raise ValueError(f"state file has malformed fields: {target}")
     return raw
+
+
+def write_job_result(job_dir: Path, outcomes: dict[str, Outcome]) -> None:
+    """Seal the job: status counts and each trial's status and fault, by trial id."""
+    counts: dict[str, int] = {}
+    for outcome in outcomes.values():
+        counts[outcome.status] = counts.get(outcome.status, 0) + 1
+    log_line(job_dir, f"job end: {counts}")
+    write_json(job_dir / RESULT_FILE, {
+        "job_id": job_dir.name, "counts": counts,
+        "trials": {t: {"status": o.status, "fault": o.fault} for t, o in outcomes.items()}})
 
 
 def log_line(job_dir: Path, text: str) -> None:

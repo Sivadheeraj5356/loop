@@ -19,7 +19,7 @@ import jsonschema
 from loop import __version__
 from loop.core import Event, redact
 from loop.mcp import scrub_tokens
-from loop.store import EVENTS_FILE, read_events, read_jsonl, read_result
+from loop.store import EVENTS_FILE, read_events, read_jsonl, read_result, trial_dirs
 
 ATIF_VERSION = "ATIF-v1.8"
 SIDECARS = ("trajectory.json", "calls.jsonl", "turns.jsonl")
@@ -112,14 +112,6 @@ def _seat_of(lens: str) -> str | None:
     return lens.partition(":")[2] or None
 
 
-def _trials(target: Path) -> tuple[str, list[Path]]:
-    """(job id, trial dirs) for a job directory or a single trial directory."""
-    target = Path(target).resolve()
-    if (target / EVENTS_FILE).is_file():
-        return target.parent.name, [target]
-    return target.name, sorted(p.parent for p in target.glob(f"*/{EVENTS_FILE}"))
-
-
 def _scrub(obj: Any) -> Any:
     return json.loads(scrub_tokens(json.dumps(obj)))
 
@@ -182,9 +174,9 @@ def export_trial_atif(trial_dir: Path, lens: str = "public") -> dict[str, Any]:
 def export_atif(target: Path, lens: str = "public") -> dict[str, Any]:
     """Every trial of a job (or the one trial at `target`) as ATIF-v1.8 through `lens`."""
     _seat_of(lens)
-    job_id, trial_dirs = _trials(Path(target))
+    job_id, dirs = trial_dirs(Path(target))
     return {"schema_version": ATIF_VERSION, "job_id": job_id, "lens": lens,
-            "trajectories": [export_trial_atif(d, lens) for d in trial_dirs]}
+            "trajectories": [export_trial_atif(d, lens) for d in dirs]}
 
 
 # ------------------------------------------------ HTML replay (`loop view`)
@@ -270,9 +262,9 @@ def _row(trial_id: str, outcome: dict[str, Any] | None) -> str:
 def render_html(target: Path, lens: str = "public") -> str:
     """A self-contained HTML replay of a job (or one trial) through `lens`; writes nothing."""
     _seat_of(lens)
-    job_id, trial_dirs = _trials(Path(target))
+    job_id, dirs = trial_dirs(Path(target))
     trials = []
-    for trial_dir in trial_dirs:
+    for trial_dir in dirs:
         events, outcome = _view(trial_dir, lens)
         trials.append({"trial_id": trial_dir.name, "outcome": outcome, "events": [
             {"seq": e.seq, "kind": e.kind, "seat": e.seat, "ts": e.ts, "data": e.data,
@@ -281,3 +273,13 @@ def render_html(target: Path, lens: str = "public") -> str:
         job=html.escape(job_id), lens=html.escape(lens), count=len(trials), version=__version__,
         rows="\n".join(_row(t["trial_id"], t["outcome"]) for t in trials),
         data=_inert_json({"job_id": job_id, "lens": lens, "trials": trials}))
+
+
+def write_out(text: str, output: Path | None, sealed: Path) -> None:
+    """Print an export, or write it to `output`: never inside the `sealed` runs directory."""
+    if output is None:
+        print(text)
+    elif output.resolve().is_relative_to(sealed.resolve()):
+        raise ValueError(f"refusing to write {output} inside ./{sealed}/: runs stay sealed")
+    else:
+        output.write_text(text + "\n", encoding="utf-8")

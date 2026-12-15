@@ -198,6 +198,21 @@ def make_harbor_seat(bridge: MCPBridge, *, agent: str, env: str, trial_dir: Path
     return runner
 
 
+def make_seat(spec: str, bridge: MCPBridge, *, trial_dir: Path, free_text_contract: bool = False,
+              unsafe_host_seats: bool = False) -> SeatRunner:
+    """A seat from its `-s` spec: `exec:<path>` or `harbor:<agent>[@<env>][=<model>]`."""
+    if spec.startswith("exec:"):
+        return make_exec_seat(bridge, [spec[5:]], trial_dir=trial_dir,
+                              free_text_contract=free_text_contract,
+                              unsafe_host_seats=unsafe_host_seats)
+    head, _, model = spec.removeprefix("harbor:").partition("=")
+    agent, _, env = head.partition("@")
+    if not agent or not spec.startswith("harbor:"):
+        raise ValueError(f"bad seat {spec!r}; expected harbor:<agent>[@<env>][=<model>]")
+    return make_harbor_seat(bridge, agent=agent, env=env or "docker", model=model or None,
+                            trial_dir=trial_dir)
+
+
 def make_exec_seat(bridge: MCPBridge, argv: Sequence[str], *, trial_dir: Path,
                    free_text_contract: bool = False,
                    unsafe_host_seats: bool = False) -> SeatRunner:
