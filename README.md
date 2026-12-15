@@ -40,12 +40,17 @@ uv run loop --version
 # Discover built-in contract helpers (TickKit, PublicBoard, PrivateDMs, AtomicLedger, Marketplace)
 loop kit
 
-# 1 vs Many — scaffold Jane Street Figgie, run at $0, inspect, view, export
+# 1 vs Many — scaffold Jane Street Figgie, run at $0, inspect, open interactive HTML replay
 loop init ./figgie
 loop run ./figgie -s 4@policy:random --seed 42
-loop inspect latest --lens public
-loop view latest -o replay.html
+loop inspect latest --lens public --summary
+loop view latest --open
 loop export atif latest -o trajectory.json
+
+# Run with your Claude Code subscription (no API key needed; verify with `loop doctor claude`)
+loop doctor claude
+loop run ./figgie -s 1@claude-code:haiku -s 3@policy:random --seed 42
+loop view latest --lens seat:seat_0 --open
 
 # Many vs Many — 3 Loyalists vs 2 Saboteurs (compare public lens vs a Saboteur seat lens!)
 loop init ./sabotage -t sabotage
@@ -92,17 +97,17 @@ Cloud workers receive only allowlisted model-provider API keys/endpoints (`ANTHR
 
 ## Commands
 
-- `loop run <path|suite.toml>` — execute contracts into `./runs/<job_id>/<trial_id>/` (sealed `events.jsonl` + `result.json`)
-- `loop inspect <target>` — inspect a job or trial through `public`, `seat:<id>`, or `kernel` lens
-- `loop view <target>` — render a self-contained HTML replay (strictly over `redact()`)
+- `loop run <path|suite.toml>` — execute contracts into `./runs/<job_id>/<trial_id>/` (supports `--set k=v`, `claude-code:<model>`, `?thinking=...&effort=...`)
+- `loop inspect <target>` — inspect a job or trial through `public`, `seat:<id>`, or `kernel` lens (`--summary` with cross-trial stats, `--raw`, `--json`)
+- `loop view <target>` — render an offline interactive HTML Replay Studio (`--open` launches in browser; shows thinking/calls on `seat:<id>`)
 - `loop export atif <target>` — export validated Harbor `ATIF-v1.8` trajectories
 - `loop kit` — list authoring helpers with schemas and copyable snippets (`--json` for agents)
 - `loop init [dir] [-t figgie|sabotage|outpost]` — scaffold a runnable starter contract (`contract.toml` + `contract.py`)
-- `loop doctor harbor` — verify local Harbor / Docker prerequisites
+- `loop doctor [harbor|claude]` — verify local Harbor / Docker or Claude Code subscription prerequisites
 
 ## Status
 
-`v0.2.5` implements the complete 11-module `loop` core runtime (`SPEC-LOOP-CORE` v8.0): stdlib-only kernel, native Anthropic/OpenAI/LiteLLM drivers, Streamable-HTTP MCP + Harbor bridge, mid-trial pause/resume/branch, firewalled vLLM TITO / Tinker RLVR driver, venv-isolated Python repo adapter, `ATIF-v1.8` & HTML exporters, `TickKit` + `Marketplace` authoring helpers, and Daytona/AWS/Modal cloud worker dispatch.
+`v0.2.6` implements the complete 11-module `loop` core runtime (`SPEC-LOOP-CORE` v8.0) with offline HTML Replay Studio (`viewer.html`), readable human/AI terminal output + cross-trial summaries, built-in `claude-code:<model>` subscription seats, `--set k=v` overrides, `TickKit.phase_actions()`, per-seat `stdout.log`, and `?thinking=&effort=` LLM options.
 
 ## License
 
