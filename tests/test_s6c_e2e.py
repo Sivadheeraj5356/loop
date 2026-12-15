@@ -727,7 +727,6 @@ def _helped_dir(parent: Path, name: str, val: int) -> Path:
     return contract
 
 
-@pytest.mark.xfail(strict=True, reason="v022: suite contracts share sibling-module caches")
 def test_suite_contracts_each_import_their_own_same_named_sibling_helper(tmp_path: Path) -> None:
     _helped_dir(tmp_path, "alpha", 1)
     _helped_dir(tmp_path, "beta", 2)
@@ -744,7 +743,6 @@ def test_suite_contracts_each_import_their_own_same_named_sibling_helper(tmp_pat
         assert plan.count('"job_id"') == 2
 
 
-@pytest.mark.xfail(strict=True, reason="v022: a namespaced contract name nests the job dir")
 def test_namespaced_contract_name_gets_a_flat_job_dir_but_keeps_its_logical_name(
         tmp_path: Path) -> None:
     from loop.store import job_slug

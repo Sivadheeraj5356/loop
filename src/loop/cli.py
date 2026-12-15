@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import hashlib
 import importlib.util
 import json
 import os
@@ -29,32 +30,29 @@ Target = Annotated[str, typer.Argument(help="Job id, job or trial directory, or 
 Lens = Annotated[str, Opt(help="public | seat:<id>")]
 AsJson = Annotated[bool, Opt("--json", help="Print one JSON object.")]
 OutFile = Annotated[Path | None, Opt("--output", "-o", help="Write here instead of stdout.")]
-SCAFFOLD = {"contract.toml": '[contract]\nid = "{name}"\nversion = "0.1.0"\nseats = 2\n',
+SCAFFOLD = {"contract.toml": '[contract]\nid = "{name}"\nversion = "0.1.0"\n'
+                             'seats = 2  # metadata; seats(params) is authoritative\n'
+                             '# [params]  # optional table passed to seats() & ctx.trial.params\n',
             "contract.py": '''\
 """{name}: a 2-seat TickKit contract. Uncomment a helper line to switch it on (see `loop kit`)."""
 from loop.core import Outcome, SeatSpec
 from loop.kit import Action, AtomicLedger, Marketplace, PrivateDMs, PublicBoard, TickKit
 
-
 class Offer(Action):
     """Offer coins to the shared pot."""
     amount: int
 
-
 class Contract(TickKit):
     name, actions = "{name}", (Offer,)
-    # free_text = True  # required by the free-text helpers: PublicBoard() and PrivateDMs()
-
-    def seats(self, params):
+    # free_text = True  # required by PublicBoard() / PrivateDMs(); --from re-runs opening()
+    def seats(self, params):  # SeatSpec.role is public; deal secrets via vis=(seat,)
         return (SeatSpec("seat_0", "player"), SeatSpec("seat_1", "player"))
-
     def setup(self, ctx):
         # self.board = PublicBoard("template", {"cheer": {"mood": ["happy", "grumpy"]}})
         # self.dms = PrivateDMs()  # needs free_text; self.dms.send(emit, "seat_0", "seat_1", "hi")
         # self.ledger = AtomicLedger({"seat_0": 100, "seat_1": 100})  # conserved balances
         # self.market = Marketplace(self.ledger)  # needs the ledger line: catalog + orders
         return self.State()
-
     def step(self, state, actions, rng, emit):
         pot = sum(offer.amount for offer in actions.values())
         emit("round", {"tick": state.tick, "pot": pot})
@@ -94,8 +92,8 @@ def _contracts(path: Path) -> list[Path]:
         return [path]
     try:
         listed = tomllib.loads(suite.read_text(encoding="utf-8"))["contracts"]
-        if not isinstance(listed, list) or not listed or not all(
-                isinstance(entry, str) and entry.strip() for entry in listed):
+        if (not isinstance(listed, list) or not listed
+                or not all(isinstance(e, str) and e.strip() for e in listed)):
             raise ValueError(f"got {listed!r}")
         return [suite.parent / entry for entry in listed]  # relative to the suite file
     except (ValueError, KeyError, TypeError) as exc:
@@ -105,11 +103,11 @@ def _contracts(path: Path) -> list[Path]:
 def _load_env_class(path: Path) -> type:
     """Import a contract (a `.py` file or a directory's `contract.py`): its one Environment."""
     file = (path / "contract.py" if path.is_dir() else path).resolve()
-    spec = importlib.util.spec_from_file_location(f"loop_contract_{file.stem}", file)
+    tag = hashlib.sha256(str(file).encode()).hexdigest()[:8]  # two dirs' contract.py stay apart
+    spec = importlib.util.spec_from_file_location(f"loop_contract_{file.stem}_{tag}", file)
     if not file.is_file() or spec is None or spec.loader is None:
         raise _fail(f"cannot load contract {path}: expected a .py file or a dir with contract.py")
-    if str(file.parent) not in sys.path:
-        sys.path.insert(0, str(file.parent))  # the contract's sibling modules import
+    sys.path.insert(0, str(file.parent))  # sibling modules import (run() undoes it per contract)
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module  # @dataclass and Pydantic resolve annotations through it
     spec.loader.exec_module(module)
@@ -242,18 +240,16 @@ def _swap_pairs(trials: list[Trial], swap: str) -> list[Trial]:
 
 def _plan_trials(env_cls: type, path: Path, seat_flags: list[str], n: int, seed: int | None,
                  from_state: Path | None, swap: str | None) -> tuple[str, list[Trial], Any]:
-    name, initial, from_ref = getattr(env_cls, "name", env_cls.__name__), None, None
-    base_seed = 0 if seed is None else seed
+    name = getattr(env_cls, "name", env_cls.__name__)
     try:  # a fresh run takes contract.toml [params]; a resumed one keeps its state.json params
         saved = None if from_state is None else store.read_state(from_state)
         params = store.read_contract_params(path) if saved is None else saved["params"]
     except ValueError as exc:
         raise _fail(str(exc)) from exc
-    if saved is not None:
-        if saved["contract"] != name:
-            raise _fail(f"state contract {saved['contract']!r} does not match {name!r}")
-        initial, from_ref = saved["env_state"], str(from_state)
-        base_seed = saved["seed"] if seed is None else seed
+    if saved is not None and saved["contract"] != name:
+        raise _fail(f"state contract {saved['contract']!r} does not match {name!r}")
+    initial, from_ref = (saved["env_state"], str(from_state)) if saved else (None, None)
+    base_seed = saved["seed"] if saved and seed is None else seed or 0
     try:
         seats = _bind_seats([s.seat_id for s in env_cls().seats(params)], seat_flags)
     except ValueError as exc:  # e.g. a seat_id that is not a safe path component
@@ -333,7 +329,7 @@ def _run_contract(path: Path, opts: RunOpts, *plan: Any) -> list[Outcome]:
     """Plan (`_plan_trials(env_cls, path, *plan)`) and run one contract's job in `./runs/`."""
     env_cls = _load_env_class(path)
     name, trials, initial_state = _plan_trials(env_cls, path, *plan)
-    job_dir = RUNS / f"{datetime.now(UTC):%Y%m%d-%H%M%S-%f}-{name}"
+    job_dir = RUNS / f"{datetime.now(UTC):%Y%m%d-%H%M%S-%f}-{store.job_slug(name)}"
     config = {"job_id": job_dir.name, "loop_version": __version__, "limits": opts.limits,
               "contract": {"name": name, "path": str(path)}, "n_concurrent": opts.n_concurrent,
               "cloud": opts.cloud, "trials": [dataclasses.asdict(t) for t in trials]}
@@ -383,7 +379,7 @@ def run(
     limit: Annotated[list[str] | None, Opt(help=f"k=v; keys: {', '.join(LIMITS)}.")] = None,
     unsafe_host_seats: Annotated[bool, Opt(
         "--unsafe-host-seats", help="Allow unsandboxed exec: seats with free text.")] = False,
-    quiet: Annotated[bool, Opt("--quiet", help="No live event stream.")] = False,
+    quiet: Annotated[bool, Opt("--quiet", help="No live event stream or summary.")] = False,
     plan_only: Annotated[bool, Opt("--plan-only", help="Print the plan; run nothing.")] = False,
     single_trial: Annotated[Path | None, Opt(hidden=True)] = None,
     out: Annotated[Path | None, Opt(hidden=True)] = None,
@@ -397,8 +393,17 @@ def run(
         raise _fail(f"unknown --cloud {cloud!r}; expected daytona | aws | modal")
     opts = RunOpts(_parse_limits(limit or []), _parse_stop_at(stop_at), unsafe_host_seats,
                    quiet, n_concurrent, cloud, plan_only)
-    outcomes = [outcome for contract in _contracts(path)
-                for outcome in _run_contract(contract, opts, seat, n, seed, from_state, swap)]
+    outcomes: list[Outcome] = []
+    for contract in _contracts(path):
+        saved = sys.path[:], set(sys.modules)
+        try:
+            outcomes += _run_contract(contract, opts, seat, n, seed, from_state, swap)
+        finally:  # forget its sibling modules: the suite's next contract may reuse their names
+            sys.path[:], root = saved[0], (contract if contract.is_dir() else contract.parent)
+            for name in set(sys.modules) - saved[1]:  # only new modules from the contract's dir
+                file = getattr(sys.modules[name], "__file__", None)
+                if file and Path(file).resolve().is_relative_to(root.resolve()):
+                    del sys.modules[name]
     if any(o.status == "error" for o in outcomes):
         raise typer.Exit(1)
 
@@ -414,13 +419,12 @@ def inspect(target: Target, as_json: AsJson = False,
         raise _fail(str(exc)) from exc
     if as_json:
         return typer.echo(json.dumps({"job": job, "lens": lens, "trials": trials}))
-    for trial in trials:
-        result = trial["result"] or {"status": "unsealed"}
-        reason = result.get("reason") or ""
-        typer.echo(f"{trial['trial_id']}: {result['status']} ({lens} lens) {reason}".rstrip())
-        for e in trial["events"]:
+    for t in trials:
+        r = t["result"] or {"status": "unsealed"}
+        typer.echo(f"{t['trial_id']}: {r['status']} ({lens} lens) {r.get('reason') or ''}".rstrip())
+        for e in t["events"]:
             typer.echo(f"  {e['seq']:>4} {e['kind']} {json.dumps(e['data'], sort_keys=True)}")
-        for seat_id, rows in trial["calls"].items():
+        for seat_id, rows in t["calls"].items():
             typer.echo(f"  {seat_id}: {len(rows)} model call(s) in seats/{seat_id}/calls.jsonl")
 
 
@@ -453,10 +457,9 @@ def export(fmt: Annotated[str, typer.Argument(help="Export format: atif.")], tar
 def kit(as_json: AsJson = False) -> None:
     """Describe the authoring kit: TickKit and its four plain helpers, with copyable snippets."""
     from loop.kit import kit_catalog  # lazy: pulls in pydantic
-    catalog = kit_catalog()
     if as_json:
-        return typer.echo(json.dumps(catalog))
-    for entry in catalog:
+        return typer.echo(json.dumps(kit_catalog()))
+    for entry in kit_catalog():
         typer.echo(f"{entry['name']}: {entry['summary']}\n  visibility: {entry['visibility']}")
         for label in ("options", "actions"):
             for key, value in entry[label].items():
@@ -465,8 +468,7 @@ def kit(as_json: AsJson = False) -> None:
 
 
 @app.command()
-def init(directory: Annotated[Path, typer.Argument(help="Where to scaffold.")] = Path("contract"),
-         ) -> None:
+def init(directory: Annotated[Path, typer.Argument(help="Target dir.")] = Path("contract")) -> None:
     """Scaffold a working 2-seat TickKit contract (`contract.toml` + `contract.py`)."""
     if (directory / "contract.py").exists():
         raise _fail(f"{directory / 'contract.py'} already exists; refusing to overwrite it")

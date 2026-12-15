@@ -12,6 +12,7 @@ import contextlib
 import dataclasses
 import json
 import os
+import re
 import shutil
 import tomllib
 from collections.abc import Awaitable, Callable
@@ -115,6 +116,11 @@ def find_run(runs: Path, target: str) -> Path:
     if found is None:
         raise ValueError(f"no such job or trial under ./{runs}: {target or 'latest'}")
     return found.resolve()
+
+
+def job_slug(name: str) -> str:
+    """A contract name as one safe job-dir component (`a/b` -> `a-b`); the name itself is kept."""
+    return re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip(".-") or "contract"
 
 
 def trial_dirs(target: Path) -> tuple[str, list[Path]]:
