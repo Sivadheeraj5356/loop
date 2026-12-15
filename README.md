@@ -51,7 +51,7 @@ loop run examples/bazaar.py -s 1@anthropic/claude-opus-4-6 -s 1@openai/gpt-5.2 -
 
 ## Status
 
-`v0.2.0-rc1` implements the complete 11-module `loop` core runtime (`SPEC-LOOP-CORE` v8.0): stdlib-only kernel, native Anthropic/OpenAI/LiteLLM drivers, Streamable-HTTP MCP + Harbor bridge, mid-game pause/resume/branch, firewalled vLLM TITO / Tinker RLVR driver, venv-isolated Python repo adapter, `ATIF-v1.8` & HTML exporters, `TickKit` + `Marketplace` authoring helpers, and Daytona/AWS/Modal cloud worker dispatch.
+`v0.2.0` implements the complete 11-module `loop` core runtime (`SPEC-LOOP-CORE` v8.0): stdlib-only kernel, native Anthropic/OpenAI/LiteLLM drivers, Streamable-HTTP MCP + Harbor bridge, mid-game pause/resume/branch, firewalled vLLM TITO / Tinker RLVR driver, venv-isolated Python repo adapter, `ATIF-v1.8` & HTML exporters, `TickKit` + `Marketplace` authoring helpers, and Daytona/AWS/Modal cloud worker dispatch.
 
 ## License
 

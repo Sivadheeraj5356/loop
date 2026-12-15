@@ -18,6 +18,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -175,7 +176,8 @@ def test_exactly_seven_commands_and_twelve_visible_run_options() -> None:
 
 
 def test_run_help_hides_the_worker_flags(tmp_path: Path) -> None:
-    text = _ok(tmp_path, "run", "--help", env={"COLUMNS": "200", "NO_COLOR": "1"}).stdout
+    raw = _ok(tmp_path, "run", "--help", env={"COLUMNS": "200", "NO_COLOR": "1"}).stdout
+    text = re.sub(r"\x1b\[[0-9;]*m", "", raw)
     for flag in ("--cloud", "--swap", "--stop-at", "--from", "--plan-only"):
         assert flag in text
     assert "--single-trial" not in text and "--out" not in text
