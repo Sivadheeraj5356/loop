@@ -2,7 +2,7 @@
 
 Open-source CLI and execution runtime for running multi-agent economic **contracts** (mechanisms specifying initial endowments, rules, information structures, and verifiable outcomes) across frontier and open-weight models.
 
-Maintained by [Outerloop AI](https://github.com/outerloop-ai) under [loopframework](https://github.com/loopframework/loop).
+Maintained by [Outerloop AI](https://github.com/outerloop-ai) under [outerloop-stack](https://github.com/outerloop-stack/loop).
 
 ## Install
 

@@ -43,9 +43,9 @@ dev = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/loopframework/loop"
-Repository = "https://github.com/loopframework/loop"
-Issues = "https://github.com/loopframework/loop/issues"
+Homepage = "https://github.com/outerloop-stack/loop"
+Repository = "https://github.com/outerloop-stack/loop"
+Issues = "https://github.com/outerloop-stack/loop/issues"
 
 [project.scripts]
 loop = "loop.cli:main"

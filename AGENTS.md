@@ -1,4 +1,4 @@
-# AGENTS.md — `loop` (`loopframework/loop`)
+# AGENTS.md — `loop` (`outerloop-stack/loop`, Apache-2.0)
 
 > Incorporates principles from the Clanker Constitution v2026.11.30 (© 2026 Kenn Software LLC, CC BY 4.0, https://github.com/kenn-io/constitution), adapted for this greenfield build.
 
