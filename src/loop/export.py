@@ -7,6 +7,7 @@ are embedded only for the matching `seat:<id>`. Neither ever writes inside `runs
 
 from __future__ import annotations
 
+import dataclasses
 import html
 import json
 from pathlib import Path
@@ -69,7 +70,7 @@ _STEP = {
             "extra": _EXTRA}, "step_id", "source", "message"),
     # Harbor: LLM-only fields exist only on `source: "agent"` steps.
     "if": {"properties": {"source": {"const": "agent"}}},
-    "else": {"properties": dict.fromkeys(_AGENT_ONLY, False)},
+    "else": {"properties": dict.fromkeys(_AGENT_ONLY, {"type": "null"})},
 }
 ATIF_SCHEMA: dict[str, Any] = {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -119,11 +120,16 @@ def _trials(target: Path) -> tuple[str, list[Path]]:
     return target.name, sorted(p.parent for p in target.glob(f"*/{EVENTS_FILE}"))
 
 
+def _scrub(obj: Any) -> Any:
+    return json.loads(scrub_tokens(json.dumps(obj)))
+
+
 def _view(trial_dir: Path, lens: str) -> tuple[list[Event], dict[str, Any] | None]:
     """The trial's events through `lens` and its outcome's public projection (if sealed)."""
     outcome = read_result(trial_dir)
-    return (redact(read_events(trial_dir / EVENTS_FILE), lens),
-            None if outcome is None else outcome.public())
+    events = [dataclasses.replace(e, data=_scrub(e.data))
+              for e in redact(read_events(trial_dir / EVENTS_FILE), lens)]
+    return events, None if outcome is None else _scrub(outcome.public())
 
 
 def _sidecars(trial_dir: Path, seat_id: str) -> dict[str, Any]:
@@ -132,8 +138,9 @@ def _sidecars(trial_dir: Path, seat_id: str) -> dict[str, Any]:
     for name in SIDECARS:
         path = trial_dir / "seats" / seat_id / name
         if path.is_file():
-            raw = read_jsonl(path) if name.endswith(".jsonl") else json.loads(path.read_text())
-            out[name] = json.loads(scrub_tokens(json.dumps(raw)))
+            raw = (read_jsonl(path) if name.endswith(".jsonl")
+                   else json.loads(path.read_text(encoding="utf-8")))
+            out[name] = _scrub(raw)
     return out
 
 

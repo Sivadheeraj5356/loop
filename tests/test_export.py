@@ -341,3 +341,30 @@ def test_html_never_breaks_out_of_its_script_block(tmp_path_factory: Any, text: 
     (trial,) = _data(html)["trials"]
     assert [e["data"]["text"] for e in trial["events"]] == [payload]
     assert trial["outcome"] is None
+
+
+def test_events_and_outcomes_scrub_mcp_tokens_and_atif_accepts_null_agent_fields(
+    tmp_path: Path,
+) -> None:
+    from loop.export import export_atif, render_html, validate_atif
+    from loop.store import EventWriter, write_result
+
+    tok = "Z" * 44
+    url = f"http://host.docker.internal:9999/mcp/{tok}"
+    trial_dir = tmp_path / "job" / "t0000"
+    trial_dir.mkdir(parents=True)
+    with EventWriter(trial_dir / "events.jsonl") as w:
+        w.append(Event(0, "chat", {"msg": f"connect {url}"}, seat="seat_0"))
+    write_result(trial_dir, Outcome("completed", metrics={"url": url}, reason=f"done {url}"))
+    atif = export_atif(tmp_path / "job", lens="public")
+    html = render_html(tmp_path / "job", lens="public")
+    assert tok not in json.dumps(atif) and tok not in html
+    assert "/mcp/<REDACTED>" in json.dumps(atif)
+    assert "/mcp/<REDACTED>" in json.dumps(_data(html))
+    traj = atif["trajectories"][0]
+    traj["steps"].append({
+        "step_id": len(traj["steps"]) + 1, "source": "system", "message": "ok",
+        "model_name": None, "reasoning_effort": None, "reasoning_content": None,
+        "tool_calls": None, "metrics": None,
+    })
+    validate_atif(traj)
