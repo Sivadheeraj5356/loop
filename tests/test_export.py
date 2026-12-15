@@ -27,8 +27,6 @@ from loop.core import ActionAck, ActionSpec, EnvContext, Event, Outcome, SeatSpe
 SEED = 987654321
 CANARY = {"seat_0": "CANARY-SEAT0-7f3a1c", "seat_1": "CANARY-SEAT1-9b2c4d"}
 SIDECAR = {"seat_0": "SIDECAR-SEAT0-e1", "seat_1": "SIDECAR-SEAT1-e2"}
-pytestmark = pytest.mark.xfail(strict=True, reason="S6b red")
-
 XSS = "</script><img src=x onerror=alert(1)>"
 CAP_URL = "http://127.0.0.1:9999/mcp/" + "A" * 40
 

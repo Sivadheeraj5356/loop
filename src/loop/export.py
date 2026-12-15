@@ -1,0 +1,276 @@
+"""Read-only views of finished runs: an ATIF-v1.8 export and a zero-dependency HTML replay.
+
+Both read a job (or one trial) strictly through `core.redact()`, so they see exactly what the
+lens may see: `kernel` is refused, `seq` is the redacted 0..N-1, and `seats/<id>/` sidecars
+are embedded only for the matching `seat:<id>`. Neither ever writes inside `runs/`.
+"""
+
+from __future__ import annotations
+
+import html
+import json
+from pathlib import Path
+from string import Template
+from typing import Any
+
+import jsonschema
+
+from loop import __version__
+from loop.core import Event, redact
+from loop.mcp import scrub_tokens
+from loop.store import EVENTS_FILE, read_events, read_jsonl, read_result
+
+ATIF_VERSION = "ATIF-v1.8"
+SIDECARS = ("trajectory.json", "calls.jsonl", "turns.jsonl")
+
+# ------------------------------------------------ vendored ATIF-v1.8 schema
+# Mirrors Harbor's pydantic models (`harbor/models/trajectories/*.py`, all `extra="forbid"`).
+
+
+def _obj(props: dict[str, Any], *required: str, nullable: bool = False) -> dict[str, Any]:
+    return {"type": ["object", "null"] if nullable else "object", "properties": props,
+            "required": list(required), "additionalProperties": False}
+
+
+def _opt(*kinds: str) -> dict[str, Any]:
+    return {"type": [*kinds, "null"]}
+
+
+_EXTRA = _opt("object")
+_SOURCE = _obj({"media_type": {"type": "string"}, "path": {"type": "string"},
+                "duration_sec": _opt("number")}, "media_type", "path")
+_CONTENT = {"anyOf": [{"type": "string"}, {"type": "array", "items": _obj(
+    {"type": {"enum": ["text", "image", "audio"]}, "text": _opt("string"),
+     "source": {"anyOf": [_SOURCE, {"type": "null"}]}}, "type")}]}
+_INTS = {"type": ["array", "null"], "items": {"type": "integer"}}
+_SUBAGENT_REF = _obj({"trajectory_id": _opt("string"), "session_id": _opt("string"),
+                      "trajectory_path": _opt("string"), "extra": _EXTRA})
+_OBSERVATION = _obj({"results": {"type": "array", "items": _obj({
+    "source_call_id": _opt("string"), "content": {"anyOf": [_CONTENT, {"type": "null"}]},
+    "subagent_trajectory_ref": {"type": ["array", "null"], "items": _SUBAGENT_REF},
+    "extra": _EXTRA})}}, "results", nullable=True)
+_TOOL_CALL = _obj({"tool_call_id": {"type": "string"}, "function_name": {"type": "string"},
+                   "arguments": {"type": "object"}, "extra": _EXTRA},
+                  "tool_call_id", "function_name", "arguments")
+_METRICS = _obj({"prompt_tokens": _opt("integer"), "completion_tokens": _opt("integer"),
+                 "cached_tokens": _opt("integer"), "cost_usd": _opt("number"),
+                 "prompt_token_ids": _INTS, "completion_token_ids": _INTS,
+                 "logprobs": {"type": ["array", "null"], "items": {"type": "number"}},
+                 "extra": _EXTRA}, nullable=True)
+_AGENT_ONLY = ("model_name", "reasoning_effort", "reasoning_content", "tool_calls", "metrics")
+_STEP = {
+    **_obj({"step_id": {"type": "integer", "minimum": 1}, "timestamp": _opt("string"),
+            "source": {"enum": ["system", "user", "agent"]}, "model_name": _opt("string"),
+            "reasoning_effort": _opt("string", "number"), "message": _CONTENT,
+            "reasoning_content": _opt("string"),
+            "tool_calls": {"type": ["array", "null"], "items": _TOOL_CALL},
+            "observation": _OBSERVATION, "metrics": _METRICS,
+            "is_copied_context": _opt("boolean"), "llm_call_count": _opt("integer"),
+            "extra": _EXTRA}, "step_id", "source", "message"),
+    # Harbor: LLM-only fields exist only on `source: "agent"` steps.
+    "if": {"properties": {"source": {"const": "agent"}}},
+    "else": {"properties": dict.fromkeys(_AGENT_ONLY, False)},
+}
+ATIF_SCHEMA: dict[str, Any] = {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "Agent Trajectory Interchange Format (ATIF-v1.8)",
+    **_obj({
+        "schema_version": {"const": ATIF_VERSION}, "session_id": _opt("string"),
+        "trajectory_id": _opt("string"),
+        "agent": _obj({"name": {"type": "string"}, "version": {"type": "string"},
+                       "model_name": _opt("string"),
+                       "tool_definitions": {"type": ["array", "null"],
+                                            "items": {"type": "object"}},
+                       "extra": _EXTRA}, "name", "version"),
+        "steps": {"type": "array", "items": _STEP}, "notes": _opt("string"),
+        "final_metrics": _obj({"total_prompt_tokens": _opt("integer"),
+                               "total_completion_tokens": _opt("integer"),
+                               "total_cached_tokens": _opt("integer"),
+                               "total_cost_usd": _opt("number"), "total_steps": _opt("integer"),
+                               "extra": _EXTRA}, nullable=True),
+        "continued_trajectory_ref": _opt("string"), "extra": _EXTRA,
+        "subagent_trajectories": {"type": ["array", "null"], "items": {"$ref": "#"}},
+    }, "schema_version", "agent", "steps"),
+}
+
+
+def validate_atif(traj: dict[str, Any]) -> None:
+    """Raise `jsonschema.ValidationError` unless `traj` is a strict ATIF-v1.8 trajectory."""
+    jsonschema.validate(traj, ATIF_SCHEMA, cls=jsonschema.Draft202012Validator)
+    ids = [step["step_id"] for step in traj["steps"]]
+    if ids != list(range(1, len(ids) + 1)):
+        raise jsonschema.ValidationError(f"step_id must run 1..N in order, got {ids}")
+
+
+# ------------------------------------------------ redacted reads
+
+
+def _seat_of(lens: str) -> str | None:
+    """The one lens gate: `redact()` itself refuses `kernel` and anything malformed."""
+    redact((), lens)
+    return lens.partition(":")[2] or None
+
+
+def _trials(target: Path) -> tuple[str, list[Path]]:
+    """(job id, trial dirs) for a job directory or a single trial directory."""
+    target = Path(target).resolve()
+    if (target / EVENTS_FILE).is_file():
+        return target.parent.name, [target]
+    return target.name, sorted(p.parent for p in target.glob(f"*/{EVENTS_FILE}"))
+
+
+def _view(trial_dir: Path, lens: str) -> tuple[list[Event], dict[str, Any] | None]:
+    """The trial's events through `lens` and its outcome's public projection (if sealed)."""
+    outcome = read_result(trial_dir)
+    return (redact(read_events(trial_dir / EVENTS_FILE), lens),
+            None if outcome is None else outcome.public())
+
+
+def _sidecars(trial_dir: Path, seat_id: str) -> dict[str, Any]:
+    """One seat's own `seats/<seat_id>/` logs, capability URLs scrubbed."""
+    out: dict[str, Any] = {}
+    for name in SIDECARS:
+        path = trial_dir / "seats" / seat_id / name
+        if path.is_file():
+            raw = read_jsonl(path) if name.endswith(".jsonl") else json.loads(path.read_text())
+            out[name] = json.loads(scrub_tokens(json.dumps(raw)))
+    return out
+
+
+# ------------------------------------------------ ATIF export
+
+
+def _step(event: Event) -> dict[str, Any]:
+    step: dict[str, Any] = {
+        "step_id": event.seq + 1, "source": "agent" if event.seat else "system",
+        "message": f"{event.kind} {json.dumps(event.data, sort_keys=True)}",
+        "extra": {"seq": event.seq, "kind": event.kind, "seat": event.seat, "data": event.data},
+    }
+    if event.ts:
+        step["timestamp"] = event.ts
+    payload = event.data.get("payload")
+    if event.kind == "action" and event.seat and isinstance(payload, dict):
+        step["tool_calls"] = [{"tool_call_id": str(event.data.get("action_id")),
+                               "function_name": str(event.data.get("name")),
+                               "arguments": payload}]
+    return step
+
+
+def export_trial_atif(trial_dir: Path, lens: str = "public") -> dict[str, Any]:
+    """One trial as a validated ATIF-v1.8 trajectory seen through `lens`."""
+    seat_id, trial_dir = _seat_of(lens), Path(trial_dir)
+    events, outcome = _view(trial_dir, lens)
+    extra: dict[str, Any] = {"lens": lens}
+    if seat_id is not None:
+        extra["seat_sidecars"] = _sidecars(trial_dir, seat_id)
+    traj = {"schema_version": ATIF_VERSION, "session_id": trial_dir.name,
+            "agent": {"name": "loop", "version": __version__},
+            "steps": [_step(e) for e in events],
+            "final_metrics": {"total_steps": len(events), "extra": {"outcome": outcome}},
+            "extra": extra}
+    validate_atif(traj)
+    return traj
+
+
+def export_atif(target: Path, lens: str = "public") -> dict[str, Any]:
+    """Every trial of a job (or the one trial at `target`) as ATIF-v1.8 through `lens`."""
+    _seat_of(lens)
+    job_id, trial_dirs = _trials(Path(target))
+    return {"schema_version": ATIF_VERSION, "job_id": job_id, "lens": lens,
+            "trajectories": [export_trial_atif(d, lens) for d in trial_dirs]}
+
+
+# ------------------------------------------------ HTML replay (`loop view`)
+
+_PAGE = Template("""<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>loop view: $job</title>
+<style>
+body{font:14px/1.45 system-ui,sans-serif;margin:0;padding:1.5rem;color:#1d2330;background:#f6f7f9}
+h1{font-size:1.25rem;margin:0 0 .25rem}h3{margin:1.25rem 0 .25rem;font-size:1rem}
+.sub{color:#5b6475;margin-bottom:1rem}table{border-collapse:collapse;background:#fff}
+td,th{border:1px solid #dde1e8;padding:.3rem .6rem;text-align:left;vertical-align:top}
+.badge{border-radius:9px;padding:0 .5rem;font-weight:600;color:#fff;background:#6b7280}
+.completed{background:#15803d}.void{background:#b45309}.error{background:#b91c1c}
+.paused{background:#1d4ed8}#tabs{margin:1rem 0 .5rem}
+#tabs button{margin-right:.3rem;padding:.25rem .7rem;border:1px solid #c5cbd6;
+background:#fff;border-radius:6px;cursor:pointer}#tabs button.on{background:#1d2330;color:#fff}
+.ev{display:grid;grid-template-columns:3rem 7rem 9rem 1fr;gap:.5rem;padding:.2rem .4rem;
+border-bottom:1px solid #e6e9ee;background:#fff}.ev.priv{background:#fff8e6}
+.seq,.lane{color:#5b6475}.kind{font-weight:600}code{white-space:pre-wrap;word-break:break-all}
+</style></head><body>
+<h1>$job</h1><div class="sub">lens <b>$lens</b> &middot; $count trial(s) &middot; loop $version
+</div>
+<table><tr><th>trial</th><th>status</th><th>fault</th><th>reason</th><th>metrics</th></tr>
+$rows</table>
+<div id="tabs"></div><div id="timeline"></div>
+<script type="application/json" id="loop-data">$data</script>
+<script>
+const D = JSON.parse(document.getElementById("loop-data").textContent);
+const tabs = document.getElementById("tabs"), tl = document.getElementById("timeline");
+const laneOf = e => e.seat || "system";
+const lanes = ["all"];
+D.trials.forEach(t => t.events.forEach(e => {
+  if (!lanes.includes(laneOf(e))) lanes.push(laneOf(e));
+}));
+function el(tag, cls, text) {
+  const n = document.createElement(tag);
+  n.className = cls;
+  if (text !== undefined) n.textContent = text;
+  return n;
+}
+function show(lane) {
+  tl.replaceChildren();
+  for (const b of tabs.children) b.classList.toggle("on", b.dataset.lane === lane);
+  for (const t of D.trials) {
+    tl.append(el("h3", "", t.trial_id));
+    for (const e of t.events) {
+      if (lane !== "all" && laneOf(e) !== lane) continue;
+      const row = el("div", e.private ? "ev priv" : "ev");
+      row.append(el("span", "seq", String(e.seq)), el("span", "lane", laneOf(e)),
+                 el("span", "kind", e.kind), el("code", "", JSON.stringify(e.data)));
+      tl.append(row);
+    }
+  }
+}
+for (const lane of lanes) {
+  const b = el("button", "", lane);
+  b.dataset.lane = lane;
+  b.onclick = () => show(lane);
+  tabs.append(b);
+}
+show("all");
+</script></body></html>
+""")
+
+
+def _inert_json(obj: Any) -> str:
+    """JSON safe inside a `<script>` block: no `<`, `>` or `&` survives to end or open a tag."""
+    text = json.dumps(obj, sort_keys=True, allow_nan=False)
+    return text.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+
+
+def _row(trial_id: str, outcome: dict[str, Any] | None) -> str:
+    o = outcome or {"status": "unsealed", "fault": None, "reason": "", "metrics": {}}
+    cells = [html.escape(str(o["fault"] or "")), html.escape(o["reason"]),
+             f"<code>{html.escape(json.dumps(o['metrics'], sort_keys=True))}</code>"]
+    status = html.escape(o["status"])
+    return (f"<tr><td>{html.escape(trial_id)}</td><td><span class=\"badge {status}\">{status}"
+            f"</span></td>{''.join(f'<td>{c}</td>' for c in cells)}</tr>")
+
+
+def render_html(target: Path, lens: str = "public") -> str:
+    """A self-contained HTML replay of a job (or one trial) through `lens`; writes nothing."""
+    _seat_of(lens)
+    job_id, trial_dirs = _trials(Path(target))
+    trials = []
+    for trial_dir in trial_dirs:
+        events, outcome = _view(trial_dir, lens)
+        trials.append({"trial_id": trial_dir.name, "outcome": outcome, "events": [
+            {"seq": e.seq, "kind": e.kind, "seat": e.seat, "ts": e.ts, "data": e.data,
+             "private": e.vis != "public"} for e in events]})
+    return _PAGE.substitute(
+        job=html.escape(job_id), lens=html.escape(lens), count=len(trials), version=__version__,
+        rows="\n".join(_row(t["trial_id"], t["outcome"]) for t in trials),
+        data=_inert_json({"job_id": job_id, "lens": lens, "trials": trials}))
