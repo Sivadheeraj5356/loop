@@ -13,6 +13,7 @@ import dataclasses
 import json
 import os
 import shutil
+import tomllib
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -181,6 +182,24 @@ def read_state(path: Path) -> dict[str, Any]:
             or not isinstance(raw["env_state"], dict)):
         raise ValueError(f"state file has malformed fields: {target}")
     return raw
+
+
+def read_contract_params(path: Path) -> dict[str, Any]:
+    """Top-level `[params]` of the `contract.toml` beside a dir / `contract.py` contract, or {}."""
+    path = Path(path)
+    toml = path / "contract.toml" if path.is_dir() else path.with_name("contract.toml")
+    if not (path.is_dir() or path.name == "contract.py") or not toml.is_file():
+        return {}  # a lone `.py` contract never reads a neighbour's contract.toml
+    try:
+        data = tomllib.loads(toml.read_text(encoding="utf-8"))
+        if isinstance(data.get("contract"), dict) and "params" in data["contract"]:
+            raise ValueError("put [params] at top level of contract.toml, not [contract.params]")
+        if not isinstance(params := data.get("params", {}), dict):
+            raise ValueError("[params] must be a table")
+        _dumps(params)  # strict JSON, like state.json: no nan/inf, no TOML dates
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{toml}: {exc}") from exc
+    return params
 
 
 def write_job_result(job_dir: Path, outcomes: dict[str, Outcome]) -> None:

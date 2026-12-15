@@ -622,12 +622,8 @@ def test_suite_toml_without_a_contract_list_fails_cleanly(tmp_path: Path, text: 
     assert not (tmp_path / "runs").exists()
 
 
-_BLANK = pytest.mark.xfail(strict=True, reason="v022: blank suite entries run the suite dir")
-
-
-@pytest.mark.parametrize("entries", ['["picks", 3]', '["picks", {a = 1}]',
-                                     pytest.param('[""]', marks=_BLANK),
-                                     pytest.param('["picks", "  "]', marks=_BLANK)])
+@pytest.mark.parametrize("entries", ['["picks", 3]', '["picks", {a = 1}]', '[""]',
+                                     '["picks", "  "]'])
 def test_suite_toml_with_a_non_string_or_blank_entry_fails_cleanly(
         tmp_path: Path, entries: str) -> None:
     _picks_dir(tmp_path)
@@ -672,7 +668,6 @@ def _paramed_dir(parent: Path, params: str) -> Path:
     return contract
 
 
-@pytest.mark.xfail(strict=True, reason="v022: contract.toml [params] are ignored")
 def test_contract_toml_params_reach_seats_and_trial_params_but_never_override_a_resume(
         tmp_path: Path) -> None:
     contract = _paramed_dir(tmp_path, "[params]\nn = 3\nbonus = 7\n")
@@ -692,7 +687,6 @@ def test_contract_toml_params_reach_seats_and_trial_params_but_never_override_a_
     assert _result(_jobs(tmp_path)[-1] / "trial-000")["metrics"] == {"bonus": 7, "acted": 3}
 
 
-@pytest.mark.xfail(strict=True, reason="v022: contract.toml [params] are ignored")
 def test_misplaced_contract_params_fail_cleanly(tmp_path: Path) -> None:
     _paramed_dir(tmp_path, "[contract.params]\nn = 3\n")
     _clean_failure(_loop(tmp_path, "run", "paramed", *RANDOM), "top level", "[params]")

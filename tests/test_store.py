@@ -434,7 +434,6 @@ def test_trial_view_scrubs_capability_urls_for_non_kernel_lenses(tmp_path: Path)
 # ------------------------------------------------------------------ contract.toml [params]
 
 
-@pytest.mark.xfail(strict=True, reason="v022: no read_contract_params yet")
 def test_read_contract_params_reads_top_level_params_for_its_own_contract(tmp_path: Path) -> None:
     from loop.store import read_contract_params
 
@@ -451,7 +450,6 @@ def test_read_contract_params_reads_top_level_params_for_its_own_contract(tmp_pa
     assert read_contract_params(tmp_path) == {}
 
 
-@pytest.mark.xfail(strict=True, reason="v022: no read_contract_params yet")
 @pytest.mark.parametrize(("toml", "needle"), [
     ('[contract]\nid = "x"\n[contract.params]\nn = 3\n', "top level"),
     ("params = 3\n", "table"),

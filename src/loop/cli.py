@@ -94,8 +94,9 @@ def _contracts(path: Path) -> list[Path]:
         return [path]
     try:
         listed = tomllib.loads(suite.read_text(encoding="utf-8"))["contracts"]
-        if not listed or not isinstance(listed, list):
-            raise KeyError("contracts")
+        if not isinstance(listed, list) or not listed or not all(
+                isinstance(entry, str) and entry.strip() for entry in listed):
+            raise ValueError(f"got {listed!r}")
         return [suite.parent / entry for entry in listed]  # relative to the suite file
     except (ValueError, KeyError, TypeError) as exc:
         raise _fail(f'{suite} must set contracts = ["<path>", ...]: {exc}') from exc
@@ -239,18 +240,19 @@ def _swap_pairs(trials: list[Trial], swap: str) -> list[Trial]:
             for arm, suffix, seats in (("orig", "", trial.seats), ("swapped", "-swap", mirror))]
 
 
-def _plan_trials(env_cls: type, seat_flags: list[str], n: int, seed: int | None,
+def _plan_trials(env_cls: type, path: Path, seat_flags: list[str], n: int, seed: int | None,
                  from_state: Path | None, swap: str | None) -> tuple[str, list[Trial], Any]:
-    name, params, initial, from_ref = getattr(env_cls, "name", env_cls.__name__), {}, None, None
+    name, initial, from_ref = getattr(env_cls, "name", env_cls.__name__), None, None
     base_seed = 0 if seed is None else seed
-    if from_state is not None:
-        try:
-            saved = store.read_state(from_state)
-        except ValueError as exc:
-            raise _fail(str(exc)) from exc
+    try:  # a fresh run takes contract.toml [params]; a resumed one keeps its state.json params
+        saved = None if from_state is None else store.read_state(from_state)
+        params = store.read_contract_params(path) if saved is None else saved["params"]
+    except ValueError as exc:
+        raise _fail(str(exc)) from exc
+    if saved is not None:
         if saved["contract"] != name:
             raise _fail(f"state contract {saved['contract']!r} does not match {name!r}")
-        params, initial, from_ref = saved["params"], saved["env_state"], str(from_state)
+        initial, from_ref = saved["env_state"], str(from_state)
         base_seed = saved["seed"] if seed is None else seed
     try:
         seats = _bind_seats([s.seat_id for s in env_cls().seats(params)], seat_flags)
@@ -328,9 +330,9 @@ def _run_worker(spec_file: Path, out: Path) -> None:
 
 
 def _run_contract(path: Path, opts: RunOpts, *plan: Any) -> list[Outcome]:
-    """Plan (`_plan_trials(env_cls, *plan)`) and run one contract's job under `./runs/<job_id>/`."""
+    """Plan (`_plan_trials(env_cls, path, *plan)`) and run one contract's job in `./runs/`."""
     env_cls = _load_env_class(path)
-    name, trials, initial_state = _plan_trials(env_cls, *plan)
+    name, trials, initial_state = _plan_trials(env_cls, path, *plan)
     job_dir = RUNS / f"{datetime.now(UTC):%Y%m%d-%H%M%S-%f}-{name}"
     config = {"job_id": job_dir.name, "loop_version": __version__, "limits": opts.limits,
               "contract": {"name": name, "path": str(path)}, "n_concurrent": opts.n_concurrent,
