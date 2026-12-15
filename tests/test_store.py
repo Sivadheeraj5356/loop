@@ -409,3 +409,24 @@ async def test_infra_error_in_a_seat_is_retried_from_a_wiped_trial_dir(tmp_path:
     assert len(log) == 1 and "infra" in log[0] and "529" in log[0] and "trial-000" in log[0]
     kinds = [e.kind for e in read_events(trial_dir / "events.jsonl")]
     assert kinds.count("trial.start") == 1 and kinds[-1] == "trial.end", "one clean attempt on disk"
+
+
+@pytest.mark.xfail(strict=True, reason="v0.2.1: trial_view capability-URL scrub parity")
+def test_trial_view_scrubs_capability_urls_for_non_kernel_lenses(tmp_path: Path) -> None:
+    from loop.core import Event, Outcome
+    from loop.store import EventWriter, trial_view, write_result
+
+    url = "http://127.0.0.1:9/mcp/" + "0123456789abcdef" * 2
+    with EventWriter(tmp_path / "events.jsonl") as w:
+        w.append(Event(0, "seat.connect", {"url": url}))
+        w.append(Event(1, "seat.note", {"nested": [{"u": url}]}, vis=("seat_0",)))
+    (tmp_path / "seats" / "seat_0").mkdir(parents=True)
+    (tmp_path / "seats" / "seat_0" / "calls.jsonl").write_text(
+        json.dumps({"request": {"mcp": url}}) + "\n", encoding="utf-8")
+    write_result(tmp_path, Outcome("error", "infra", reason=f"seat died at {url}"), {})
+    for lens in ("public", "seat:seat_0"):
+        text = json.dumps(trial_view(tmp_path, lens))
+        assert "0123456789abcdef" not in text, lens
+        assert "/mcp/<REDACTED>" in text
+    kernel = json.dumps(trial_view(tmp_path, "kernel"))
+    assert kernel.count(url) == 4  # the kernel lens is the unscrubbed raw record
