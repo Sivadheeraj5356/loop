@@ -1312,6 +1312,46 @@ async def test_contract_crash_mid_trial_is_an_env_fault(fail_in: str, runner: An
     assert secret not in _dump(events)
 
 
+@pytest.mark.xfail(strict=True, reason="v022: env fault reason lacks the crash site")
+async def test_env_fault_kernel_reason_names_the_crash_site_but_public_stays_generic() -> None:
+    import re
+
+    from loop.core import run_trial
+
+    events: list[Any] = []
+    out = await asyncio.wait_for(run_trial(
+        CounterEnv(fail_in="start", secret="sk-SITE"), _trial(),
+        {"seat_0": _do_nothing, "seat_1": _do_nothing}, events.append), timeout=10)
+    assert (out.status, out.fault) == ("error", "env")
+    site = re.search(r" \((test_core\.py):(\d+)\)$", out.reason)
+    assert site, out.reason  # innermost frame: the contract line that raised, by file name only
+    raised = Path(__file__).read_text().splitlines()[int(site[2]) - 1]
+    assert "raise RuntimeError" in raised and "env start boom" in raised
+    assert out.public()["reason"] == "env error" and events[-1].data["reason"] == "env error"
+    assert "test_core.py" not in _dump(events) and "sk-SITE" not in _dump(events)
+
+
+@pytest.mark.xfail(strict=True, reason="v022: action.rejected drops ack.reason")
+async def test_action_rejected_carries_the_contract_reason_to_that_seat_only() -> None:
+    from loop.core import ActionAck, redact
+
+    env, ctx, port = await _ported()
+
+    async def act(seat_id: str, action_id: str, name: str, payload: dict) -> Any:
+        return ActionAck("rejected", "illegal_action", "REASON_CANARY: not your turn")
+
+    env.act = act
+    tok = (await port.observe("seat_0", 0)).action_token
+    await port.act("seat_0", tok, "add", {"n": 1})
+    (rejected,) = [e for e in port.events if e.kind == "action.rejected"]
+    assert rejected.data == {"action_id": tok, "code": "illegal_action",
+                             "reason": "REASON_CANARY: not your turn"}
+    assert (rejected.vis, rejected.seat) == (("seat_0",), "seat_0")
+    assert "REASON_CANARY" in _dump(redact(port.events, "seat:seat_0"))
+    for lens in ("public", "seat:seat_1"):
+        assert "REASON_CANARY" not in _dump(redact(port.events, lens))
+
+
 async def test_infra_error_inside_the_contract_stays_an_infra_fault() -> None:
     from loop.core import InfraError, run_trial
 
