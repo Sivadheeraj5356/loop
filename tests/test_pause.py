@@ -34,8 +34,6 @@ from typing import Any
 
 import pytest
 
-pytestmark = pytest.mark.xfail(strict=True, reason="S3 red: not implemented yet")
-
 LOOP = Path(sys.executable).parent / "loop"
 SEATS = ("seat_0", "seat_1")
 _UNSET = object()

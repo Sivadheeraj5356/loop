@@ -26,9 +26,11 @@ from loop.store import (
     read_events,
     read_jsonl,
     read_result,
+    read_state,
     run_with_retry,
     write_json,
     write_result,
+    write_state,
 )
 
 RUNS = Path("runs")
@@ -142,8 +144,49 @@ def _runner(agent: str, trial_dir: Path, limits: dict[str, Any], *, bridge: Any 
         raise _fail(f"unknown seat agent {agent!r}: {exc}") from exc
 
 
+def _parse_stop_at(raw: str | None) -> tuple[str, Any] | None:
+    if raw is None:
+        return None
+    label, sep, val = raw.partition("=")
+    if not sep or not label or not val:
+        raise _fail(f"bad --stop-at {raw!r}; expected label=value")
+    try:
+        return label, json.loads(val)
+    except ValueError:
+        return label, val
+
+
+def _plan_trials(env_cls: type, seat_flags: list[str], n: int, seed: int | None,
+                 from_state: Path | None) -> tuple[str, list[Trial], dict[str, Any] | None]:
+    name, params, initial = getattr(env_cls, "name", env_cls.__name__), {}, None
+    from_ref = None
+    if from_state is not None:
+        try:
+            saved = read_state(from_state)
+        except ValueError as exc:
+            raise _fail(str(exc)) from exc
+        if saved["contract"] != name:
+            raise _fail(f"state contract {saved['contract']!r} does not match {name!r}")
+        params, initial, from_ref = saved["params"], saved["env_state"], str(from_state)
+        base_seed = saved["seed"] if seed is None else seed
+    else:
+        base_seed = 0 if seed is None else seed
+    try:
+        seats = _bind_seats([s.seat_id for s in env_cls().seats(params)], seat_flags)
+    except ValueError as exc:  # e.g. a seat_id that is not a safe path component
+        raise _fail(str(exc)) from exc
+    trials = [Trial(f"trial-{i:03d}", name, params,
+                    base_seed if from_ref is not None else base_seed + i,
+                    "main" if (from_ref is None or n == 1) else f"g{i}",
+                    seats, from_state=from_ref)
+              for i in range(n)]
+    return name, trials, initial
+
+
 async def _run_one(env_cls: type, trial: Trial, trial_dir: Path, limits: dict[str, Any],
-                   quiet: bool, unsafe_host_seats: bool) -> Outcome:
+                   quiet: bool, unsafe_host_seats: bool,
+                   stop_at: tuple[str, Any] | None = None,
+                   initial_state: dict[str, Any] | None = None) -> Outcome:
     """Run one trial (with infra retry) and seal its directory."""
     clocks = {k: v for k, v in limits.items() if k != "max_turns"}
     free_text = bool(getattr(env_cls, "free_text", False))
@@ -151,6 +194,7 @@ async def _run_one(env_cls: type, trial: Trial, trial_dir: Path, limits: dict[st
     has_harbor = any(a.startswith("harbor:") for _, a in trial.seats)
     if has_harbor:
         clocks.setdefault("connect_timeout_sec", 300.0)
+    boundary_meta = {"label": stop_at[0], "value": stop_at[1]} if stop_at is not None else None
 
     async def play_with(directory: Path, bridge: Any) -> Outcome:
         for seat_id, _ in trial.seats:
@@ -166,7 +210,12 @@ async def _run_one(env_cls: type, trial: Trial, trial_dir: Path, limits: dict[st
                     data = json.dumps(event.data, sort_keys=True)
                     typer.echo(f"[{trial.trial_id}] {event.kind} {data}")
 
-            return await run_trial(env_cls(), trial, runners, sink, **clocks)
+            def on_pause(state: dict[str, Any]) -> None:
+                write_state(directory, contract=trial.contract, params=trial.params,
+                            seed=trial.seed, env_state=state, boundary=boundary_meta)
+
+            return await run_trial(env_cls(), trial, runners, sink, stop_at=stop_at,
+                                   initial_state=initial_state, on_pause=on_pause, **clocks)
 
     async def attempt(directory: Path) -> Outcome:
         if not needs_mcp:
@@ -185,13 +234,15 @@ async def _run_one(env_cls: type, trial: Trial, trial_dir: Path, limits: dict[st
 
 
 async def _run_job(env_cls: type, trials: list[Trial], job_dir: Path, limits: dict[str, Any],
-                   n_concurrent: int, quiet: bool, unsafe_host_seats: bool) -> list[Outcome]:
+                   n_concurrent: int, quiet: bool, unsafe_host_seats: bool,
+                   stop_at: tuple[str, Any] | None = None,
+                   initial_state: dict[str, Any] | None = None) -> list[Outcome]:
     gate = asyncio.Semaphore(n_concurrent)
 
     async def gated(trial: Trial) -> Outcome:
         async with gate:
             return await _run_one(env_cls, trial, job_dir / trial.trial_id, limits, quiet,
-                                  unsafe_host_seats)
+                                  unsafe_host_seats, stop_at, initial_state)
 
     return list(await asyncio.gather(*(gated(t) for t in trials)))
 
@@ -206,7 +257,12 @@ def run(
     )],
     n: Annotated[int, typer.Option("-n", min=1, help="Number of trials.")] = 1,
     n_concurrent: Annotated[int, typer.Option(min=1, help="Trials run at once.")] = 1,
-    seed: Annotated[int, typer.Option(help="Base seed; trial i uses seed+i.")] = 0,
+    seed: Annotated[int | None, typer.Option(
+        help="Base seed; inherits saved seed with --from, else 0.")] = None,
+    stop_at: Annotated[str | None, typer.Option(
+        "--stop-at", help="Pause at boundary label=value and write state.json.")] = None,
+    from_state: Annotated[Path | None, typer.Option(
+        "--from", help="Resume or branch from a paused trial dir or state.json.")] = None,
     limit: Annotated[list[str] | None, typer.Option(
         help="k=v; keys: trial_timeout_sec, connect_timeout_sec, max_turns.")] = None,
     unsafe_host_seats: Annotated[bool, typer.Option(
@@ -218,14 +274,9 @@ def run(
 ) -> None:
     """Run a contract into `./runs/<job_id>/`, one sealed trial directory per trial."""
     env_cls = _load_env_class(path)
-    limits = _parse_limits(limit or [])
-    name, params = getattr(env_cls, "name", env_cls.__name__), {}
+    limits, parsed_stop = _parse_limits(limit or []), _parse_stop_at(stop_at)
+    name, trials, initial_state = _plan_trials(env_cls, seat, n, seed, from_state)
     free_text = bool(getattr(env_cls, "free_text", False))
-    try:
-        seats = _bind_seats([s.seat_id for s in env_cls().seats(params)], seat)
-    except ValueError as exc:  # e.g. a seat_id that is not a safe path component
-        raise _fail(str(exc)) from exc
-    trials = [Trial(f"trial-{i:03d}", name, params, seed + i, "main", seats) for i in range(n)]
     job_dir = RUNS / f"{datetime.now(UTC):%Y%m%d-%H%M%S-%f}-{name}"
     config = {"job_id": job_dir.name, "loop_version": __version__, "limits": limits,
               "contract": {"name": name, "path": str(path)}, "n_concurrent": n_concurrent,
@@ -233,13 +284,13 @@ def run(
     if plan_only:
         typer.echo(json.dumps(config, indent=2))
         return
-    for agent in {agent for _, agent in seats}:  # fail on a bad binding before any trial starts
+    for agent in {agent for _, agent in trials[0].seats}:  # fail up front on bad bindings
         _runner(agent, job_dir, limits, free_text=free_text, unsafe_host_seats=unsafe_host_seats)
     job_dir.mkdir(parents=True)
     write_json(job_dir / "config.json", config)
     log_line(job_dir, f"job start: {n} trial(s) of {name}")
     outcomes = asyncio.run(_run_job(env_cls, trials, job_dir, limits, n_concurrent, quiet,
-                                    unsafe_host_seats))
+                                    unsafe_host_seats, parsed_stop, initial_state))
     counts = dict(Counter(o.status for o in outcomes))
     log_line(job_dir, f"job end: {counts}")
     write_json(job_dir / "result.json", {
