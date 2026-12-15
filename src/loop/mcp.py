@@ -17,7 +17,7 @@ from urllib.parse import quote
 from aiohttp import web
 
 from loop import __version__
-from loop.core import ActionPort, ActionSpec, ObsBatch, scrub_tokens
+from loop.core import ActionPort, ActionSpec, scrub_tokens
 
 MAX_HOLD_SEC = 25.0  # under the ~30s tool-call timeouts of common agent CLIs and proxies
 PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")  # newest first
@@ -53,15 +53,12 @@ def scrub_file(src: Path, dst: Path | None = None, token: str = "") -> None:
 
 
 class _RpcError(Exception):
-    def __init__(self, code: int, message: str) -> None:
-        super().__init__(message)
-        self.code = code
+    """A JSON-RPC error reply; `args` is `(code, message)`."""
 
 
 @dataclass(frozen=True, slots=True)
 class _Seat:
     """What one token unlocks: a seat's port and the tool catalog frozen at registration."""
-
     seat_id: str
     port: ActionPort
     hold_sec: float
@@ -106,9 +103,15 @@ def _rejected(code: str, reason: str) -> dict[str, Any]:
     return {"status": "rejected", "code": code, "reason": reason}
 
 
-def _turn(obs: ObsBatch) -> dict[str, Any]:
-    """An observation as the `await_turn` result. Nothing here depends on the wall clock, so
+async def _await_turn(seat: _Seat, args: dict[str, Any]) -> dict[str, Any]:
+    """Hold for the seat's next observation. Nothing in the result depends on the wall clock, so
     an idle hold repeats byte for byte (and stays cacheable in the caller's context)."""
+    cursor = args.get("cursor", 0)
+    if extra := set(args) - {"cursor"}:
+        return _rejected("schema_invalid", f"await_turn takes only cursor, got {sorted(extra)}")
+    if isinstance(cursor, bool) or not isinstance(cursor, int) or cursor < 0:
+        return _rejected("bad_cursor", "cursor must be a non-negative integer")
+    obs = await seat.port.observe(seat.seat_id, min(cursor, sys.maxsize), seat.hold_sec)
     hint = {"waiting": f"Call await_turn(cursor={obs.cursor}) again now.",
             "ready": f"Call one action tool with turn_id={json.dumps(obs.action_token)}, then "
                      f"await_turn(cursor={obs.cursor}).",
@@ -116,15 +119,6 @@ def _turn(obs: ObsBatch) -> dict[str, Any]:
     events = [{"seq": e.seq, "kind": e.kind, "seat": e.seat, "data": e.data} for e in obs.events]
     return {"status": obs.status, "cursor": obs.cursor, "turn_id": obs.action_token,
             "events": events, "hint": hint}
-
-
-async def _await_turn(seat: _Seat, args: dict[str, Any]) -> dict[str, Any]:
-    cursor = args.get("cursor", 0)
-    if extra := set(args) - {"cursor"}:
-        return _rejected("schema_invalid", f"await_turn takes only cursor, got {sorted(extra)}")
-    if isinstance(cursor, bool) or not isinstance(cursor, int) or cursor < 0:
-        return _rejected("bad_cursor", "cursor must be a non-negative integer")
-    return _turn(await seat.port.observe(seat.seat_id, min(cursor, sys.maxsize), seat.hold_sec))
 
 
 async def _call(seat: _Seat, params: Any) -> dict[str, Any]:
@@ -182,7 +176,6 @@ def _is_one_way(message: dict[str, Any]) -> bool:
 
 class MCPBridge:
     """An aiohttp server (`async with`) that exposes registered seats, one token each."""
-
     def __init__(self, host: str = "127.0.0.1", port: int = 0,
                  public_base_url: str | None = None) -> None:
         self.host, self.port, self._public = host, port, public_base_url
@@ -257,6 +250,6 @@ class MCPBridge:
         try:
             return _reply(message["id"], await _dispatch(seat, method, message.get("params")))
         except _RpcError as exc:
-            return _reply(message["id"], error=(exc.code, str(exc)))
+            return _reply(message["id"], error=exc.args)
         except Exception as exc:  # the port's own failure: name it, never echo its text
             return _reply(message["id"], error=(-32603, f"Internal error: {type(exc).__name__}"))
