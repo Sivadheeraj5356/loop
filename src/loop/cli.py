@@ -63,7 +63,10 @@ def _load_env_class(path: Path) -> type:
     if not path.is_file():
         raise _fail(f"cannot load contract file {path}")
     spec = importlib.util.spec_from_file_location(f"loop_contract_{path.stem}", path)
+    if spec is None or spec.loader is None:
+        raise _fail(f"cannot load contract file {path}")
     module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # @dataclass and Pydantic resolve annotations through it
     spec.loader.exec_module(module)
     found = [obj for obj in vars(module).values()
              if isinstance(obj, type) and obj.__module__ == module.__name__

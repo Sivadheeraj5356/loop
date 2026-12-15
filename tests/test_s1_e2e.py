@@ -364,7 +364,6 @@ class DataclassEnv:
 '''
 
 
-@pytest.mark.xfail(strict=True, reason="P0-5: contract module registered in sys.modules")
 def test_contract_using_future_annotations_and_dataclass_loads_and_runs(tmp_path: Path) -> None:
     contract = tmp_path / "dc_contract.py"
     contract.write_text(DATACLASS_CONTRACT)

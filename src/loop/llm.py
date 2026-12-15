@@ -102,6 +102,13 @@ async def _post(client: httpx.AsyncClient, url: str, headers: dict[str, str],
     return resp.json()
 
 
+def _env_key(var: str) -> str:
+    """A provider key from the environment; lacking one is the harness's fault, not the agent's."""
+    if not os.environ.get(var):
+        raise InfraError(f"missing {var}")
+    return os.environ[var]
+
+
 class _AnthropicChat(_Chat):
     """POST /v1/messages. Assistant content (thinking, signatures) is replayed untouched."""
 
@@ -109,7 +116,7 @@ class _AnthropicChat(_Chat):
                  thinking: dict[str, Any] | None, effort: str | None) -> None:
         super().__init__(model)
         self.client, self.thinking, self.effort = client, thinking, effort
-        self.headers = {"x-api-key": api_key or os.environ["ANTHROPIC_API_KEY"],
+        self.headers = {"x-api-key": api_key or _env_key("ANTHROPIC_API_KEY"),
                         "anthropic-version": "2023-06-01"}
 
     def tool(self, spec: ActionSpec) -> dict[str, Any]:
@@ -163,7 +170,7 @@ class _OpenAIChat(_Chat):
                  effort: str | None) -> None:
         super().__init__(model)
         self.client, self.effort = client, effort
-        self.headers = {"authorization": f"Bearer {api_key or os.environ['OPENAI_API_KEY']}"}
+        self.headers = {"authorization": f"Bearer {api_key or _env_key('OPENAI_API_KEY')}"}
 
     def result(self, call: _Call, text: str, is_error: bool) -> None:
         self.history.append({"type": "function_call_output", "call_id": call.id,

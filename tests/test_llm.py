@@ -447,7 +447,6 @@ async def test_seat_out_of_turns_returns_and_the_kernel_voids_the_trial(tmp_path
     assert (out.status, out.fault) == ("void", "agent") and "seat_0" in out.reason
 
 
-@pytest.mark.xfail(strict=True, reason="P0-5: a missing provider key is the harness's fault")
 @pytest.mark.parametrize(("model", "var"), [("anthropic/claude-opus-5-5", "ANTHROPIC_API_KEY"),
                                             ("openai/gpt-5", "OPENAI_API_KEY")])
 async def test_missing_api_key_is_an_infra_error_not_an_agent_crash(
