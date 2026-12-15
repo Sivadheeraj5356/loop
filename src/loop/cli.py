@@ -30,12 +30,13 @@ Target = Annotated[str, typer.Argument(help="Job id, job or trial directory, or 
 Lens = Annotated[str, Opt(help="public | seat:<id>")]
 AsJson = Annotated[bool, Opt("--json", help="Print one JSON object.")]
 OutFile = Annotated[Path | None, Opt("--output", "-o", help="Write here instead of stdout.")]
-SCAFFOLD_TOML = (
-    '# loop terminology: executable multi-agent games/mechanisms are "contracts" (never "sims").\n'
-    '[contract]\nid = "{name}"\nversion = "0.1.0"\n'
-    'seats = 4  # metadata; seats(params) is authoritative (Figgie supports 4 or 5)\n'
-    '# [params]\n# seats = 4\n# rounds = 20\n'
-)
+Template = Annotated[str, Opt("-t", "--template", help="figgie | sabotage | outpost")]
+TEMPLATES = {"figgie": (4, "# seats = 4  # 4 or 5\n# rounds = 1\n# ticks = 20"),
+             "sabotage": (5, "# 5 seats: 3 Loyalists vs 2 Saboteurs"),
+             "outpost": (4, '# cycles = 6\n# difficulty = "normal"  # normal | hard')}
+SCAFFOLD_TOML = ('# loop terminology: multi-agent games are "contracts" (never "sims").\n'
+                 '[contract]\nid = "{name}"\nversion = "0.1.0"\nseats = {seats}\n'
+                 '# [params]\n{params}\n')
 
 app = typer.Typer(add_completion=False, no_args_is_help=True,
                   help="Run multi-agent contracts (executable games/mechanisms, not simulations).")
@@ -269,8 +270,8 @@ async def _run_one(env_cls: type, trial: Trial, trial_dir: Path, opts: RunOpts,
             return await play_with(directory, bridge)
     outcome = await store.run_with_retry(attempt, trial_dir)
     trial_dir.mkdir(parents=True, exist_ok=True)
-    store.write_result(trial_dir, outcome, {"loop_version": __version__,
-                                            "trial": dataclasses.asdict(trial)})
+    extra = {"loop_version": __version__, "trial": dataclasses.asdict(trial)}
+    store.write_result(trial_dir, outcome, extra)
     return outcome
 
 
@@ -443,53 +444,55 @@ def kit(as_json: AsJson = False) -> None:
     from loop.kit import kit_catalog  # lazy: pulls in pydantic
     if as_json:
         return typer.echo(json.dumps(kit_catalog()))
-    for entry in kit_catalog():
-        typer.echo(f"{entry['name']}: {entry['summary']}\n  visibility: {entry['visibility']}")
-        for label in ("options", "actions"):
-            for key, value in entry[label].items():
-                typer.echo(f"  {label[:-1]} {key}: {value}")
-        typer.echo(textwrap.indent(entry["snippet"], "    "))
+    for e in kit_catalog():
+        rows = [f"{e['name']}: {e['summary']}\n  visibility: {e['visibility']}"]
+        rows += [f"  {t[:-1]} {k}: {v}" for t in ("options", "actions") for k, v in e[t].items()]
+        typer.echo("\n".join(rows) + "\n" + textwrap.indent(e["snippet"], "    "))
 
 
-def _figgie_template() -> str:
-    bundled = importlib.resources.files("loop").joinpath("figgie.template")
-    if bundled.is_file():
-        return bundled.read_text(encoding="utf-8")
-    fallback = Path(__file__).resolve().parents[2] / "examples" / "figgie.py"
+def _load_template(kind: str) -> str:
+    src = importlib.resources.files("loop").joinpath(f"{kind}.template")
     try:
-        return fallback.read_text(encoding="utf-8")
+        p = src if src.is_file() else Path(__file__).resolve().parents[2] / f"examples/{kind}.py"
+        return p.read_text(encoding="utf-8")
     except OSError as exc:
-        raise _fail(f"bundled Figgie template missing: {exc}") from exc
+        raise _fail(f"bundled {kind!r} template missing: {exc}") from exc
 
 
 @app.command()
-def init(directory: Annotated[Path, typer.Argument(help="Target dir.")] = Path("figgie")) -> None:
-    """Scaffold a runnable Figgie card-trading contract (`contract.toml` + `contract.py`)."""
-    if directory.exists() and not directory.is_dir():
-        raise _fail(f"{directory} exists and is not a directory")
-    for fname in ("contract.py", "contract.toml"):
-        if (directory / fname).exists():
-            raise _fail(f"{directory / fname} already exists; refusing to overwrite it")
-    name = re.sub(r"\W+", "_", directory.resolve().name).strip("_").lower() or "figgie"
-    body = _figgie_template().replace('name = "figgie"', f'name = "{name}"', 1)
-    directory.mkdir(parents=True, exist_ok=True)
-    (directory / "contract.toml").write_text(SCAFFOLD_TOML.replace("{name}", name), "utf-8")
-    (directory / "contract.py").write_text(body, encoding="utf-8")
-    typer.echo(f"Next: loop run {directory} -s 4@policy:random && loop inspect latest")
+def init(directory: Annotated[Path | None, typer.Argument(help="Target dir.")] = None,
+         template: Template = "figgie") -> None:
+    """Scaffold a starter contract: figgie (1vMany), sabotage (ManyvMany), outpost (ManyvWorld)."""
+    if template not in TEMPLATES:
+        raise _fail(f"unknown template {template!r}; expected {', '.join(TEMPLATES)}")
+    target = directory or Path(template)
+    if target.exists() and not target.is_dir():
+        raise _fail(f"{target} exists and is not a directory")
+    for fn in ("contract.py", "contract.toml"):
+        if (target / fn).exists():
+            raise _fail(f"{target / fn} already exists; refusing to overwrite it")
+    name = re.sub(r"\W+", "_", target.resolve().name).strip("_").lower() or template
+    seats, params = TEMPLATES[template]
+    body = _load_template(template).replace(f'name = "{template}"', f'name = "{name}"', 1)
+    target.mkdir(parents=True, exist_ok=True)
+    for fn, text in (("contract.toml", SCAFFOLD_TOML.format(name=name, seats=seats, params=params)),
+                     ("contract.py", body)):
+        (target / fn).write_text(text, encoding="utf-8")
+    typer.echo(f"Next: loop run {target} -s {seats}@policy:random && loop inspect latest")
 
 
 @app.command()
-def doctor(target: Annotated[str, typer.Argument(help="Subsystem to check ('harbor').")] = "harbor",
-           no_l1: Annotated[bool, Opt("--no-l1", help="Skip the live L1 sandbox probe.")] = False,
+def doctor(target: Annotated[str, typer.Argument(help="Subsystem ('harbor').")] = "harbor",
+           no_l1: Annotated[bool, Opt("--no-l1", help="Skip live L1 probe.")] = False,
            as_json: AsJson = False) -> None:
     """Verify local prerequisites for running external seat harnesses."""
     if target != "harbor":
         raise _fail(f"unknown doctor target {target!r}; expected 'harbor'")
     from loop.harbor import doctor_harbor
-    report = asyncio.run(doctor_harbor(l1=not no_l1))
-    typer.echo(json.dumps(report) if as_json else "\n".join(
-        f"[{'ok' if c['ok'] else 'FAIL'}] {c['name']}: {c['detail']}" for c in report["checks"]))
-    if not report["ok"]:
+    rep = asyncio.run(doctor_harbor(l1=not no_l1))
+    typer.echo(json.dumps(rep) if as_json else "\n".join(
+        f"[{'ok' if c['ok'] else 'FAIL'}] {c['name']}: {c['detail']}" for c in rep["checks"]))
+    if not rep["ok"]:
         raise typer.Exit(1)
 
 

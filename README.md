@@ -28,24 +28,40 @@ uv run loop --version
 
 ## Quickstart
 
-Everything below scaffolds Jane Street's open-outcry card-trading contract **[Figgie](https://www.figgie.com/)** directly from the PyPI install (no clone needed):
+`loop init` ships **three starter contracts** directly inside the PyPI package (no clone needed), covering the three multi-agent archetypes:
+
+| Template (`-t`) | Archetype | Contract | `loop.kit` primitives shown |
+|---|---|---|---|
+| `figgie` *(default)* | **1 vs Many** *(free-for-all)* | **[Figgie](https://www.figgie.com/)** — Jane Street open-outcry card trading (4 or 5 seats, `$350` bank, `$200` pot, `$1–$99` quotes) | `TickKit`, `AtomicLedger`, private hands (`vis=(seat,)`), multi-round carryover |
+| `sabotage` | **Many vs Many** *(team vs team)* | **Sabotage** — 3 Loyalists vs 2 Saboteurs hidden-team social deduction (5 seats, best of 5 missions) | `PublicBoard` debate, secret Saboteur `PrivateDMs`, secret faction dealing |
+| `outpost` | **Many vs World** *(team vs contract)* | **Outpost** — 4 crew surviving escalating hazards with split private sensors & shared spare parts | Asymmetric `vis=(seat,)` sensors, `PublicBoard`, `PrivateDMs`, `AtomicLedger` |
 
 ```bash
 # Discover built-in contract helpers (TickKit, PublicBoard, PrivateDMs, AtomicLedger, Marketplace)
 loop kit
 
-# Scaffold Figgie (4 seats, 40-card 12/10/10/8 deck, $200 pot), run at $0, inspect, view, export
+# 1 vs Many — scaffold Jane Street Figgie, run at $0, inspect, view, export
 loop init ./figgie
 loop run ./figgie -s 4@policy:random --seed 42
 loop inspect latest --lens public
 loop view latest -o replay.html
 loop export atif latest -o trajectory.json
 
-# Pause mid-round at tick 5 (writes state.json), then branch 4 trials from the exact table state
+# Many vs Many — 3 Loyalists vs 2 Saboteurs (compare public lens vs a Saboteur seat lens!)
+loop init ./sabotage -t sabotage
+loop run ./sabotage -s 5@policy:random --seed 7
+loop inspect latest --lens public
+
+# Many vs World — 4 Crew surviving escalating Outpost hazards
+loop init ./outpost -t outpost
+loop run ./outpost -s 4@policy:random --seed 7
+loop inspect latest --lens public
+
+# Pause mid-trial at tick 5 (writes state.json), then branch 4 trials from the exact table state
 loop run ./figgie -s 4@policy:random --seed 1 --stop-at tick=5
 loop run ./figgie -s 4@policy:random --from "$(ls -d runs/*/trial-000/state.json | tail -1)" -n 4
 
-# Play a seat of Figgie yourself (type e.g. {"kind": "bid", "suit": "spades", "price": 12} or {"kind": "pass"})
+# Play a seat of Figgie yourself (e.g. {"kind": "bid", "suit": "spades", "price": 12} or {"kind": "pass"})
 loop run ./figgie -s 1@human -s 3@policy:random
 ```
 
@@ -56,8 +72,14 @@ If a run ends with `fault=infra` (e.g. a missing `ANTHROPIC_API_KEY`), the publi
 Run these from a checkout (`uv sync --extra dev`, then prefix with `uv run`):
 
 ```bash
-# Figgie: models head-to-head with seat swapping and 1 trial = 1 cloud worker
+# Figgie (1 vs many): models head-to-head with seat swapping and 1 trial = 1 cloud worker
 loop run examples/figgie.py -s 2@anthropic/claude-opus-4-6 -s 2@openai/gpt-5.2 --swap seat_0,seat_2 --cloud modal --n-concurrent 10
+
+# Sabotage (many vs many): mixed frontier table on hidden-team social deduction
+loop run examples/sabotage.py -s 3@anthropic/claude-opus-4-6 -s 2@openai/gpt-5.2 --seed 42
+
+# Outpost (many vs world): 4-agent crew coordinating private sensors to survive 6 crisis cycles
+loop run examples/outpost.py -s 4@anthropic/claude-opus-4-6 --seed 42
 
 # The bazaar marketplace: pause mid-round and branch from saved state
 loop run examples/bazaar.py -s 2@policy:random --seed 1 --stop-at tick=1
@@ -73,7 +95,7 @@ Cloud workers receive only allowlisted model-provider API keys/endpoints (`ANTHR
 - `loop view <target>` — render a self-contained HTML replay (strictly over `redact()`)
 - `loop export atif <target>` — export validated Harbor `ATIF-v1.8` trajectories
 - `loop kit` — list authoring helpers with schemas and copyable snippets (`--json` for agents)
-- `loop init [dir]` — scaffold a runnable Figgie contract (`contract.toml` + `contract.py`)
+- `loop init [dir] [-t figgie|sabotage|outpost]` — scaffold a runnable starter contract (`contract.toml` + `contract.py`)
 - `loop doctor harbor` — verify local Harbor / Docker prerequisites
 
 ## Status
