@@ -15,6 +15,7 @@ import os
 import re
 import shutil
 import tomllib
+from collections import Counter
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -155,16 +156,14 @@ def write_state(trial_dir: Path, *, contract: str, params: dict[str, Any], seed:
     """Write a paused trial's `state.json` atomically (`allow_nan=False`)."""
     if not isinstance(params, dict) or not isinstance(env_state, dict):
         raise ValueError("params and env_state must be JSON objects")
-    payload: dict[str, Any] = {"contract": contract, "params": params, "seed": seed,
-                               "env_state": env_state}
-    if boundary is not None:
-        payload["boundary"] = boundary
-    path = Path(trial_dir) / STATE_FILE
-    write_json(path, payload)
+    payload = {"contract": contract, "params": params, "seed": seed, "env_state": env_state,
+               **({} if boundary is None else {"boundary": boundary})}
+    write_json(path := Path(trial_dir) / STATE_FILE, payload)
     return path
 
 
-def _no_nan(token: str) -> Any:
+def no_nan(token: str) -> Any:
+    """`json.loads(parse_constant=...)` hook: strict JSON, so NaN/Infinity are refused."""
     raise ValueError(f"non-JSON constant: {token}")
 
 
@@ -175,13 +174,12 @@ def read_state(path: Path) -> dict[str, Any]:
     if not target.is_file():
         raise ValueError(f"state file not found: {target}")
     try:
-        raw = json.loads(target.read_text(encoding="utf-8"), parse_constant=_no_nan)
+        raw = json.loads(target.read_text(encoding="utf-8"), parse_constant=no_nan)
     except (OSError, ValueError) as exc:
         raise ValueError(f"invalid state file {target}: {exc}") from exc
     if not isinstance(raw, dict):
         raise ValueError(f"state file must contain a JSON object: {target}")
-    missing = [k for k in _STATE_KEYS if k not in raw]
-    if missing:
+    if missing := [k for k in _STATE_KEYS if k not in raw]:
         raise ValueError(f"state file missing keys {missing}: {target}")
     if (not isinstance(raw["contract"], str) or not isinstance(raw["params"], dict)
             or isinstance(raw["seed"], bool) or not isinstance(raw["seed"], int)
@@ -211,9 +209,7 @@ def read_contract_params(path: Path) -> dict[str, Any]:
 
 def write_job_result(job_dir: Path, outcomes: dict[str, Outcome]) -> None:
     """Seal the job: status counts and each trial's status and fault, by trial id."""
-    counts: dict[str, int] = {}
-    for outcome in outcomes.values():
-        counts[outcome.status] = counts.get(outcome.status, 0) + 1
+    counts = dict(Counter(o.status for o in outcomes.values()))
     log_line(job_dir, f"job end: {counts}")
     write_json(job_dir / RESULT_FILE, {
         "job_id": job_dir.name, "counts": counts,

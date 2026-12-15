@@ -23,7 +23,6 @@ from loop import __version__
 from loop.core import InfraError, Outcome, Trial
 from loop.store import log_line, read_result, write_result
 
-PROVIDERS = ("daytona", "aws", "modal")
 SPEC_FILE = "trial_spec.json"
 REMOTE_ROOT = "/tmp/loop"  # each worker is its own sandbox, so fixed paths never collide
 REMOTE_BUNDLE, REMOTE_TRIAL_TGZ = "/tmp/loop-bundle.tgz", "/tmp/loop-trial.tgz"
@@ -106,12 +105,11 @@ async def run_cloud_job(provider: str, contract_path: Path, trials: list[Trial],
         async with gate:
             try:
                 await dispatch(bundle, trial_dir)
-                outcome = read_result(trial_dir)
+                if (outcome := read_result(trial_dir)) is not None:
+                    return outcome
                 failure = "worker exited without a sealed result.json"
             except Exception as exc:  # isolation: one broken worker never sinks the job
-                outcome, failure = None, f"{type(exc).__name__}: {exc}"
-        if outcome is not None:
-            return outcome
+                failure = f"{type(exc).__name__}: {exc}"
         log_line(job_dir, f"{bundle['trial_id']} {provider} worker failed: {failure}")
         trial_dir.mkdir(parents=True, exist_ok=True)
         for name in ("result.json", "result.json.tmp"):
@@ -176,21 +174,27 @@ def _unpack(archive: bytes, out_dir: Path) -> None:
         for m, dest in targets:
             (dest if m.isdir() else dest.parent).mkdir(parents=True, exist_ok=True)
             if m.isreg():
-                with tar.extractfile(m) as src:  # type: ignore[union-attr]
-                    dest.write_bytes(src.read())
+                dest.write_bytes(tar.extractfile(m).read())  # type: ignore[union-attr]
+
+
+async def _via_sandbox(out_dir: Path, close: Callable[[], Any], *steps: Callable[[], Any]) -> None:
+    """Run `upload, run, download` in one sandbox; always `close` it, then unpack the trial."""
+    try:
+        archive = [await asyncio.to_thread(step) for step in steps][-1]
+    finally:
+        await _quiet(close)
+    _unpack(archive, out_dir)
 
 
 async def _run_daytona(bundle: dict[str, Any], out_dir: Path) -> None:
     client = await asyncio.to_thread(_sdk("daytona").Daytona)
     sandbox = await asyncio.to_thread(client.create)
-    try:
-        await asyncio.to_thread(sandbox.fs.upload_file, bundle["archive"], REMOTE_BUNDLE)
-        await asyncio.to_thread(sandbox.process.exec, f"bash -c {shlex.quote(_remote_script())}",
-                                env=_worker_env(), timeout=WORKER_TIMEOUT_SEC)
-        archive = await asyncio.to_thread(sandbox.fs.download_file, REMOTE_TRIAL_TGZ)
-    finally:
-        await _quiet(client.delete, sandbox)
-    _unpack(archive, out_dir)
+    await _via_sandbox(
+        out_dir, lambda: client.delete(sandbox),
+        lambda: sandbox.fs.upload_file(bundle["archive"], REMOTE_BUNDLE),
+        lambda: sandbox.process.exec(f"bash -c {shlex.quote(_remote_script())}",
+                                     env=_worker_env(), timeout=WORKER_TIMEOUT_SEC),
+        lambda: sandbox.fs.download_file(REMOTE_TRIAL_TGZ))
 
 
 async def _run_modal(bundle: dict[str, Any], out_dir: Path) -> None:
@@ -200,14 +204,11 @@ async def _run_modal(bundle: dict[str, Any], out_dir: Path) -> None:
         modal.Sandbox.create, app=modal.App.lookup("loop-cloud", create_if_missing=True),
         image=modal.Image.debian_slim().pip_install(*pkgs),
         secrets=[modal.Secret.from_dict(_worker_env())], timeout=WORKER_TIMEOUT_SEC)
-    try:
-        await asyncio.to_thread(sandbox.filesystem.write_bytes, bundle["archive"], REMOTE_BUNDLE)
-        proc = await asyncio.to_thread(sandbox.exec, "bash", "-c", _remote_script())
-        await asyncio.to_thread(proc.wait)
-        archive = await asyncio.to_thread(sandbox.filesystem.read_bytes, REMOTE_TRIAL_TGZ)
-    finally:
-        await _quiet(sandbox.terminate)
-    _unpack(archive, out_dir)
+    await _via_sandbox(
+        out_dir, sandbox.terminate,
+        lambda: sandbox.filesystem.write_bytes(bundle["archive"], REMOTE_BUNDLE),
+        lambda: sandbox.exec("bash", "-c", _remote_script()).wait(),
+        lambda: sandbox.filesystem.read_bytes(REMOTE_TRIAL_TGZ))
 
 
 async def _run_aws(bundle: dict[str, Any], out_dir: Path) -> None:
@@ -246,3 +247,4 @@ async def _run_aws(bundle: dict[str, Any], out_dir: Path) -> None:
 
 
 DISPATCHERS: dict[str, WorkerFn] = {"daytona": _run_daytona, "aws": _run_aws, "modal": _run_modal}
+PROVIDERS = tuple(DISPATCHERS)

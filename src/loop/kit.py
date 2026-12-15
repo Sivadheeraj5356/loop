@@ -64,6 +64,9 @@ class AtomicLedger:
         self.escrows: dict[str, tuple[str, Decimal]] = {}  # escrow_id -> (payer, amount)
         self.refs: dict[str, tuple[str, str, Decimal]] = {}  # ref -> the transfer it paid for
         self.initial_total = self.total()
+        self._check_total()
+
+    def _check_total(self) -> None:
         if self.initial_total >= _LIMIT:
             raise KitError("ledger total must be below 1e12 credits (do not pre-scale to integers)")
 
@@ -118,8 +121,7 @@ class AtomicLedger:
             raise KitError("escrow payer must exist in balances")
         ledger.refs = {k: (s, d, _amount(v)) for k, (s, d, v) in state["refs"].items()}
         ledger.initial_total = ledger.total()
-        if ledger.initial_total >= _LIMIT:
-            raise KitError("ledger total must be below 1e12 credits (do not pre-scale to integers)")
+        ledger._check_total()
         return ledger
 
 
@@ -188,20 +190,8 @@ class PrivateDMs:
                     vis=(sender, recipient), seat=sender)
 
 
-# Vendored BY COPY (never imported) from microsoft/multi-agent-marketplace @ 9a651c7
-# (messaging.py, lexical_algo.py); search re-implemented in-memory. MIT License:
-# Copyright (c) Microsoft Corporation. Permission is hereby granted, free of charge, to any person
-# obtaining a copy of this software and associated documentation files (the "Software"), to deal in
-# the Software without restriction, including without limitation the rights to use, copy, modify,
-# merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons
-# to whom the Software is furnished to do so, subject to the following conditions: The above
-# copyright notice and this permission notice shall be included in all copies or substantial
-# portions of the Software. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-# OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-# PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
-# LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
-# OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
-# IN THE SOFTWARE.
+# Vendored BY COPY from microsoft/multi-agent-marketplace @ 9a651c7 (messaging.py, lexical_algo.py;
+# search re-implemented in-memory). SPDX-License-Identifier: MIT; see THIRD_PARTY_NOTICES.
 
 
 class OrderItem(BaseModel):

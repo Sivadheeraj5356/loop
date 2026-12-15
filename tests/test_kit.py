@@ -284,10 +284,13 @@ def test_marketplace_vendors_mit_schemas_by_copy_with_attribution() -> None:
                 for a in n.names} | {n.module for n in ast.walk(ast.parse(source))
                                      if isinstance(n, ast.ImportFrom)}
     assert not any("magentic" in (name or "") for name in imported)
+    assert "microsoft/multi-agent-marketplace" in source
+    assert "SPDX-License-Identifier: MIT" in source
+    notices = (KIT_PATH.parents[2] / "THIRD_PARTY_NOTICES").read_text(encoding="utf-8")
     for needle in ("microsoft/multi-agent-marketplace", "MIT License",
                    "Copyright (c) Microsoft Corporation", "Permission is hereby granted",
                    'WITHOUT WARRANTY OF ANY KIND'):
-        assert needle in source, needle
+        assert needle in notices, needle
     assert list(kit.OrderItem.model_fields) == ["id", "item_name", "quantity", "unit_price"]
     assert list(kit.OrderProposal.model_fields) == [
         "type", "id", "items", "total_price", "special_instructions", "estimated_delivery",

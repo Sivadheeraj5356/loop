@@ -8,6 +8,7 @@ version = "0.2.4"
 description = "Open-source runtime and CLI for executing multi-agent economic contracts and benchmarks."
 readme = "README.md"
 license = "Apache-2.0"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES"]
 requires-python = ">=3.11"
 authors = [
   { name = "Outerloop AI", email = "samlarson@pebbleml.com" }

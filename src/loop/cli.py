@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import hashlib
 import importlib.resources
@@ -196,12 +197,11 @@ def _parse_stop_at(raw: str | None) -> tuple[str, Any] | None:
     if raw is None:
         return None
     label, sep, val = raw.partition("=")
-    if not sep or not label or not val:
+    if not (sep and label and val):
         raise _fail(f"bad --stop-at {raw!r}; expected label=value")
-    try:
-        return label, json.loads(val)
-    except ValueError:
-        return label, val
+    with contextlib.suppress(ValueError):
+        val = json.loads(val)
+    return label, val
 
 
 def _swap_pairs(trials: list[Trial], swap: str) -> list[Trial]:
@@ -417,8 +417,8 @@ def _emit_export(target: str, output: Path | None, build: Any) -> None:
     from loop import export as ex  # lazy: pulls in jsonschema
     try:
         run = store.find_run(RUNS, target)
-        job = run.parent if (run.parent / "config.json").is_file() else run
-        ex.write_out(build(ex, run), output, RUNS, job)
+        ex.write_out(build(ex, run), output, RUNS,
+                     run.parent if (run.parent / "config.json").is_file() else run)
     except (ValueError, OSError) as exc:
         raise _fail(str(exc)) from exc
 

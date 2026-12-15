@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from loop.core import Event, InfraError, Outcome, Vis
-from loop.store import EVENTS_FILE, EventWriter, log_line, write_result
+from loop.store import EVENTS_FILE, EventWriter, log_line, no_nan, write_result
 
 CompleteFn = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]]
 _EmitFn = Callable[..., None]
@@ -134,11 +134,9 @@ async def _handle_complete(msg: dict[str, Any], proc: Process, trial_dir: Path,
 
 async def _run_protocol(proc: Process, trial_dir: Path, complete_fn: CompleteFn | None,
                         emit: _EmitFn) -> Outcome | None:
-    def _no_nan(tok: str) -> Any:
-        raise ValueError(f"non-JSON constant: {tok}")
     assert proc.stdout is not None
     while raw := await proc.stdout.readline():
-        msg = json.loads(raw.decode("utf-8"), parse_constant=_no_nan)
+        msg = json.loads(raw.decode("utf-8"), parse_constant=no_nan)
         if not isinstance(msg, dict):
             raise ValueError("protocol line must be a JSON object")
         op = msg.get("op")
