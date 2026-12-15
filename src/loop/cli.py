@@ -58,9 +58,6 @@ def _root(
     """Options handled eagerly by their callbacks."""
 
 
-# ------------------------------------------------------------------- loop run
-
-
 def _load_env_class(path: Path) -> type:
     """Import a contract file and return the one Environment class it defines."""
     if not path.is_file():
@@ -191,9 +188,10 @@ def run(
     write_json(job_dir / "config.json", config)
     log_line(job_dir, f"job start: {n} trial(s) of {name}")
     outcomes = asyncio.run(_run_job(env_cls, trials, job_dir, limits, n_concurrent, quiet))
-    log_line(job_dir, f"job end: {dict(Counter(o.status for o in outcomes))}")
+    counts = dict(Counter(o.status for o in outcomes))
+    log_line(job_dir, f"job end: {counts}")
     write_json(job_dir / "result.json", {
-        "job_id": job_dir.name, "counts": dict(Counter(o.status for o in outcomes)),
+        "job_id": job_dir.name, "counts": counts,
         "trials": {t.trial_id: {"status": o.status, "fault": o.fault}
                    for t, o in zip(trials, outcomes, strict=True)}})
     if not quiet:
@@ -204,9 +202,6 @@ def run(
         typer.echo(f"Next: loop inspect {job_dir.name} --lens public")
     if any(o.status == "error" for o in outcomes):
         raise typer.Exit(1)
-
-
-# --------------------------------------------------------------- loop inspect
 
 
 def _trial_dirs(target: str) -> tuple[str, list[Path]]:
