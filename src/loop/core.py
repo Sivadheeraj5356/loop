@@ -614,8 +614,9 @@ async def _play(port: MediatedPort, runners: dict[str, SeatRunner], trial_timeou
             raise TypeError(f"{type(port.env).__name__} does not implement restore_state()")
         restore(initial_state)
     await port.env.start(port.ctx)  # seats start only once the contract has dealt
-    salt = "" if initial_state is None else "@" + hashlib.sha256(  # a resume must not replay draws
-        json.dumps(initial_state, sort_keys=True).encode()).hexdigest()[:8]
+    st = initial_state.get("state") if isinstance(initial_state, dict) else None
+    step_tag = st.get("tick") if isinstance(st, dict) and "tick" in st else "resumed"
+    salt = "" if initial_state is None else f"@r:{step_tag}"  # advances RNG, keeps edits paired
     tasks = {s: asyncio.ensure_future(runners[s](s, seat_port(port, s), make_rng(
         trial.seed, trial.branch, "seat", s + salt))) for s in port.specs}
     try:

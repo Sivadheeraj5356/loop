@@ -215,3 +215,89 @@ def test_py_seat_with_a_missing_function_is_a_clean_error(tmp_path: Path) -> Non
     (tmp_path / "myseats.py").write_text("")
     proc = _loop(tmp_path, "run", str(PHASED), "-s", "2@py=myseats:nope")
     assert proc.returncode == 2 and "unknown seat agent" in proc.stderr
+
+
+# ------------------------------------------------------------------ 6. terminal & HTML viewer UX
+
+
+@pytest.mark.asyncio
+async def test_counterfactual_edit_at_same_tick_keeps_paired_random_draws() -> None:
+    figgie_cls = _load_env_class(Path(__file__).resolve().parents[1] / "examples" / "figgie.py")
+    seats = tuple((f"seat_{i}", "policy:random") for i in range(4))
+    trial = Trial("t0", "figgie", {"ticks": 6}, 7, "main", seats)
+    saved: list[dict[str, Any]] = []
+    await run_trial(figgie_cls(), trial, {s: random_seat for s, _ in seats},
+                    stop_at=("tick", 2), on_pause=saved.append)
+    state = saved[0]
+    edited = json.loads(json.dumps(state))
+    edited["state"]["trades"] = 99
+
+    async def draws(initial: dict[str, Any]) -> dict[str, float]:
+        got: dict[str, float] = {}
+        async def probe(seat_id: str, port: Any, rng: Any) -> None:
+            got[seat_id] = rng.random()
+            await random_seat(seat_id, port, rng)
+        await run_trial(figgie_cls(), trial, {s: probe for s, _ in seats}, initial_state=initial)
+        return got
+
+    assert await draws(state) == await draws(edited)
+
+
+def test_run_inspect_summary_raw_and_html_replay_studio(tmp_path: Path) -> None:
+    figgie = Path(__file__).resolve().parents[1] / "examples" / "figgie.py"
+    run = _loop(tmp_path, "run", str(figgie), "-s", "4@policy:random", "--seed", "42")
+    assert run.returncode == 0, run.stderr
+    assert "── tick 0" in run.stdout and "metrics:" in run.stdout
+    assert "View: loop view " in run.stdout and "--open" in run.stdout
+
+    # Attach synthetic model calls sidecar for seat_0 only, verify inspect & HTML seat lens
+    trial_dir = next((tmp_path / "runs").glob("*/trial-000"))
+    (trial_dir / "seats" / "seat_0" / "calls.jsonl").write_text(json.dumps({
+        "model": "test-model", "prompt_tokens": 1000, "completion_tokens": 50,
+        "cached_tokens": 800, "reasoning": "Secret chain of thought for seat_0",
+    }) + "\n", encoding="utf-8")
+    (trial_dir / "seats" / "seat_1" / "calls.jsonl").write_text(json.dumps({
+        "model": "test-model", "reasoning": "SEAT-1-ONLY-THOUGHT",
+    }) + "\n", encoding="utf-8")
+
+    # Human inspect shows metrics + tick dividers + call digest on seat:seat_0 lens
+    ins = _loop(tmp_path, "inspect", "latest", "--lens", "seat:seat_0")
+    assert ins.returncode == 0, ins.stderr
+    assert "metrics:" in ins.stdout and "── tick 0" in ins.stdout
+    assert "80% cached" in ins.stdout and "Secret chain of thought" in ins.stdout
+    assert "SEAT-1-ONLY-THOUGHT" not in ins.stdout
+
+    # AI --summary --json returns compact digest with event_counts + calls summary
+    summ = json.loads(_loop(tmp_path, "inspect", "latest", "--lens", "seat:seat_0",
+                            "--summary", "--json").stdout)
+    (t0,) = summ["trials"]
+    assert "events" not in t0 and t0["ticks"] == 20
+    assert t0["calls"]["seat_0"]["cached_tokens"] == 800 and "seat_1" not in t0["calls"]
+
+    # --raw keeps exact raw JSON event lines
+    raw = _loop(tmp_path, "inspect", "latest", "--raw")
+    assert raw.returncode == 0 and '{"awaiting":' in raw.stdout
+
+    # HTML Replay Studio: public hides sidecars, seat:seat_0 embeds ONLY seat_0 sidecars, zero http
+    pub_html = _loop(tmp_path, "view", "latest").stdout
+    assert "http" not in pub_html.lower() and "Secret chain of thought" not in pub_html
+    assert "tick-range" in pub_html and "copy-btn" in pub_html
+    seat_html = _loop(tmp_path, "view", "latest", "--lens", "seat:seat_0").stdout
+    assert "Secret chain of thought" in seat_html and "SEAT-1-ONLY-THOUGHT" not in seat_html
+
+
+def test_view_open_writes_outside_runs_and_opens_browser(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import webbrowser
+
+    from loop import export as ex
+
+    run = _loop(tmp_path, "run", str(PHASED), *RANDOM, "--set", "ticks=2", "--quiet")
+    assert run.returncode == 0, run.stderr
+    job_dir = next((tmp_path / "runs").iterdir())
+    opened: list[str] = []
+    monkeypatch.setattr(webbrowser, "open", lambda url: opened.append(url) or True)
+    out = tmp_path / "out.html"
+    dest = ex.open_html_view(job_dir, "public", out, tmp_path / "runs", job_dir)
+    assert dest == out and out.read_text(encoding="utf-8").startswith("<!doctype html>")
+    assert opened == [out.resolve().as_uri()]

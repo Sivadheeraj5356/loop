@@ -8,14 +8,13 @@ are embedded only for the matching `seat:<id>`. Neither ever writes inside `runs
 from __future__ import annotations
 
 import html
+import importlib.resources
 import json
 import os
 import tempfile
+from collections import Counter
 from pathlib import Path
-from string import Template
 from typing import Any
-
-import jsonschema
 
 from loop import __version__
 from loop.core import Event, redact, scrub_tokens
@@ -97,6 +96,8 @@ ATIF_SCHEMA: dict[str, Any] = {
 
 def validate_atif(traj: dict[str, Any]) -> None:
     """Raise `jsonschema.ValidationError` unless `traj` is a strict ATIF-v1.8 trajectory."""
+    import jsonschema
+
     jsonschema.validate(traj, ATIF_SCHEMA, cls=jsonschema.Draft202012Validator)
     ids = [step["step_id"] for step in traj["steps"]]
     if ids != list(range(1, len(ids) + 1)):
@@ -189,67 +190,11 @@ def export_atif(target: Path, lens: str = "public") -> dict[str, Any]:
 
 # ------------------------------------------------ HTML replay (`loop view`)
 
-_PAGE = Template("""<!doctype html>
-<html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>loop view: $job</title>
-<style>
-body{font:14px/1.45 system-ui,sans-serif;margin:0;padding:1.5rem;color:#1d2330;background:#f6f7f9}
-h1{font-size:1.25rem;margin:0 0 .25rem}h3{margin:1.25rem 0 .25rem;font-size:1rem}
-.sub{color:#5b6475;margin-bottom:1rem}table{border-collapse:collapse;background:#fff}
-td,th{border:1px solid #dde1e8;padding:.3rem .6rem;text-align:left;vertical-align:top}
-.badge{border-radius:9px;padding:0 .5rem;font-weight:600;color:#fff;background:#6b7280}
-.completed{background:#15803d}.void{background:#b45309}.error{background:#b91c1c}
-.paused{background:#1d4ed8}#tabs{margin:1rem 0 .5rem}
-#tabs button{margin-right:.3rem;padding:.25rem .7rem;border:1px solid #c5cbd6;
-background:#fff;border-radius:6px;cursor:pointer}#tabs button.on{background:#1d2330;color:#fff}
-.ev{display:grid;grid-template-columns:3rem 7rem 9rem 1fr;gap:.5rem;padding:.2rem .4rem;
-border-bottom:1px solid #e6e9ee;background:#fff}.ev.priv{background:#fff8e6}
-.seq,.lane{color:#5b6475}.kind{font-weight:600}code{white-space:pre-wrap;word-break:break-all}
-</style></head><body>
-<h1>$job</h1><div class="sub">lens <b>$lens</b> &middot; $count trial(s) &middot; loop $version
-</div>
-<table><tr><th>trial</th><th>status</th><th>fault</th><th>reason</th><th>metrics</th></tr>
-$rows</table>
-<div id="tabs"></div><div id="timeline"></div>
-<script type="application/json" id="loop-data">$data</script>
-<script>
-const D = JSON.parse(document.getElementById("loop-data").textContent);
-const tabs = document.getElementById("tabs"), tl = document.getElementById("timeline");
-const laneOf = e => e.seat || "system";
-const lanes = ["all"];
-D.trials.forEach(t => t.events.forEach(e => {
-  if (!lanes.includes(laneOf(e))) lanes.push(laneOf(e));
-}));
-function el(tag, cls, text) {
-  const n = document.createElement(tag);
-  n.className = cls;
-  if (text !== undefined) n.textContent = text;
-  return n;
-}
-function show(lane) {
-  tl.replaceChildren();
-  for (const b of tabs.children) b.classList.toggle("on", b.dataset.lane === lane);
-  for (const t of D.trials) {
-    tl.append(el("h3", "", t.trial_id));
-    for (const e of t.events) {
-      if (lane !== "all" && laneOf(e) !== lane) continue;
-      const row = el("div", e.private ? "ev priv" : "ev");
-      row.append(el("span", "seq", String(e.seq)), el("span", "lane", laneOf(e)),
-                 el("span", "kind", e.kind), el("code", "", JSON.stringify(e.data)));
-      tl.append(row);
-    }
-  }
-}
-for (const lane of lanes) {
-  const b = el("button", "", lane);
-  b.dataset.lane = lane;
-  b.onclick = () => show(lane);
-  tabs.append(b);
-}
-show("all");
-</script></body></html>
-""")
+
+def _viewer_template() -> str:
+    res = importlib.resources.files("loop").joinpath("viewer.html")
+    return res.read_text(encoding="utf-8") if res.is_file() else (
+        Path(__file__).with_name("viewer.html").read_text(encoding="utf-8"))
 
 
 def _inert_json(obj: Any) -> str:
@@ -258,29 +203,145 @@ def _inert_json(obj: Any) -> str:
     return text.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
 
 
-def _row(trial_id: str, outcome: dict[str, Any] | None) -> str:
-    o = outcome or {"status": "unsealed", "fault": None, "reason": "", "metrics": {}}
-    cells = [html.escape(str(o["fault"] or "")), html.escape(o["reason"]),
-             f"<code>{html.escape(json.dumps(o['metrics'], sort_keys=True))}</code>"]
-    status = html.escape(o["status"])
-    return (f"<tr><td>{html.escape(trial_id)}</td><td><span class=\"badge {status}\">{status}"
-            f"</span></td>{''.join(f'<td>{c}</td>' for c in cells)}</tr>")
-
-
 def render_html(target: Path, lens: str = "public") -> str:
     """A self-contained HTML replay of a job (or one trial) through `lens`; writes nothing."""
-    _seat_of(lens)
+    seat_id = _seat_of(lens)
     job_id, dirs = trial_dirs(Path(target))
     trials = []
     for trial_dir in dirs:
         events, outcome = _view(trial_dir, lens)
-        trials.append({"trial_id": trial_dir.name, "outcome": outcome, "events": [
-            {"seq": e.seq, "kind": e.kind, "seat": e.seat, "ts": e.ts, "data": e.data,
-             "private": e.vis != "public"} for e in events]})
-    return _PAGE.substitute(
-        job=html.escape(job_id), lens=html.escape(lens), count=len(trials), version=__version__,
-        rows="\n".join(_row(t["trial_id"], t["outcome"]) for t in trials),
-        data=_inert_json({"job_id": job_id, "lens": lens, "trials": trials}))
+        entry: dict[str, Any] = {
+            "trial_id": trial_dir.name, "outcome": outcome, "events": [
+                {"seq": e.seq, "kind": e.kind, "seat": e.seat, "ts": e.ts, "data": e.data,
+                 "private": e.vis != "public"} for e in events]}
+        if seat_id is not None:
+            entry["sidecars"] = _sidecars(trial_dir, seat_id)
+        trials.append(entry)
+    page = _viewer_template()
+    for token, value in (("__LOOP_JOB__", html.escape(job_id)),
+                         ("__LOOP_LENS__", html.escape(lens)),
+                         ("__LOOP_COUNT__", str(len(trials))),
+                         ("__LOOP_VERSION__", html.escape(__version__))):
+        page = page.replace(token, value)
+    return page.replace("__LOOP_DATA__",
+                        _inert_json({"job_id": job_id, "lens": lens, "trials": trials}))
+
+
+# ------------------------------------------------ terminal formatting (human + AI)
+
+_ANSI = {"dim": "\x1b[2m", "bold": "\x1b[1m", "cyan": "\x1b[36m", "green": "\x1b[32m",
+         "yellow": "\x1b[33m", "red": "\x1b[31m", "reset": "\x1b[0m"}
+
+
+def use_color() -> bool:
+    import sys
+
+    return sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+
+
+def _paint(text: str, style: str, color: bool) -> str:
+    return f"{_ANSI[style]}{text}{_ANSI['reset']}" if color and style in _ANSI else text
+
+
+def _short(val: Any, limit: int = 64) -> str:
+    if isinstance(val, bool) or val is None:
+        return str(val).lower()
+    if isinstance(val, float):
+        return f"{val:.4g}"
+    if isinstance(val, int):
+        return str(val)
+    raw = val if isinstance(val, str) else json.dumps(val, sort_keys=True, separators=(",", ":"))
+    return raw if len(raw) <= limit else raw[:limit - 3] + "..."
+
+
+def format_event_line(kind: str, data: dict[str, Any], *, seat: str | None = None,
+                      seq: int | None = None, prefix: str = "", color: bool | None = None) -> str:
+    """Format one event cleanly for human or AI terminal reading (no noisy raw JSON wall)."""
+    c = use_color() if color is None else color
+    head = f"[{prefix}] " if prefix else (f"  {seq:>4} " if seq is not None else "  ")
+    if kind == "tick":
+        awaiting = data.get("awaiting")
+        extra = f" · awaiting {len(awaiting)}" if isinstance(awaiting, list) else ""
+        return _paint(f"{head}── tick {data.get('tick', '?')}{extra} ──", "dim", c)
+    tone = ("red" if "error" in kind or "fault" in kind
+            else "yellow" if "reject" in kind or "collapse" in kind
+            else "green" if any(w in kind for w in ("trade", "settle", "end", "win", "deal"))
+            else "cyan")
+    who = f"{seat} " if seat else ""
+    pairs = " ".join(f"{k}={_short(v)}" for k, v in data.items())
+    return f"{head}{_paint(kind, tone, c)} {_paint(who, 'bold', c)}{pairs}".rstrip()
+
+
+def format_metrics_lines(metrics: dict[str, Any], *, color: bool | None = None) -> list[str]:
+    """Render trial metrics as compact aligned rows (3 columns per line)."""
+    if not metrics:
+        return []
+    c = use_color() if color is None else color
+    items = [f"{k}={_short(v, 28)}" for k, v in sorted(metrics.items())]
+    width = min(max(len(x) for x in items) + 2, 34)
+    rows = ["  " + "".join(cell.ljust(width) for cell in items[i:i + 3]).rstrip()
+            for i in range(0, len(items), 3)]
+    return [_paint("  metrics:", "bold", c), *rows]
+
+
+def format_calls_lines(calls: dict[str, list[dict[str, Any]]], *, color: bool = False) -> list[str]:
+    """Render per-seat LLM call totals plus compact turn digests."""
+    lines: list[str] = []
+    for seat_id, rows in sorted(calls.items()):
+        pt = sum(int(r.get("prompt_tokens") or 0) for r in rows)
+        ct = sum(int(r.get("completion_tokens") or 0) for r in rows)
+        cached = sum(int(r.get("cached_tokens") or 0) for r in rows)
+        pct = f" ({round(100 * cached / pt)}% cached)" if pt and cached else ""
+        tok = f" · {pt} in{pct}, {ct} out" if (pt or ct) else ""
+        lines.append(_paint(f"  {seat_id}: {len(rows)} model call(s){tok}", "bold", color))
+        for idx, row in enumerate(rows[:12], 1):
+            note = row.get("reasoning") or row.get("thinking") or row.get("text") or ""
+            snippet = f" — {_short(str(note).splitlines()[0], 72)}" if str(note).strip() else ""
+            line = f"    #{idx} {row.get('model', '')}{snippet}".rstrip()
+            lines.append(_paint(line, "dim", color))
+        if len(rows) > 12:
+            tail = f"    ... +{len(rows) - 12} more in seats/{seat_id}/calls.jsonl"
+            lines.append(_paint(tail, "dim", color))
+    return lines
+
+
+def summarize_trial(view: dict[str, Any]) -> dict[str, Any]:
+    """Compact machine-readable trial digest for AI agents (`loop inspect --summary --json`)."""
+    r = view["result"] or {"status": "unsealed", "fault": None, "reason": "", "metrics": {}}
+    counts = Counter(e["kind"] for e in view["events"])
+    calls_summary = {
+        seat: {"calls": len(rows),
+               "prompt_tokens": sum(int(c.get("prompt_tokens") or 0) for c in rows),
+               "completion_tokens": sum(int(c.get("completion_tokens") or 0) for c in rows),
+               "cached_tokens": sum(int(c.get("cached_tokens") or 0) for c in rows)}
+        for seat, rows in view["calls"].items()}
+    return {"trial_id": view["trial_id"], "status": r.get("status"), "fault": r.get("fault"),
+            "reason": r.get("reason") or "", "metrics": r.get("metrics") or {},
+            "total_events": len(view["events"]), "ticks": counts.get("tick", 0),
+            "event_counts": dict(sorted(counts.items())), "calls": calls_summary}
+
+
+def render_inspect_text(trials: list[dict[str, Any]], lens: str, *, summary: bool = False,
+                        raw: bool = False, color: bool | None = None) -> list[str]:
+    """Render `loop inspect` human-readable output (preserving exact line-0 status contract)."""
+    c = use_color() if color is None else color
+    lines: list[str] = []
+    for t in trials:
+        r = t["result"] or {"status": "unsealed"}
+        head = f"{t['trial_id']}: {r['status']} ({lens} lens) {r.get('reason') or ''}".rstrip()
+        lines.append(head)
+        lines.extend(format_metrics_lines(r.get("metrics") or {}, color=c))
+        if summary:
+            counts = Counter(e["kind"] for e in t["events"])
+            lines.append("  events: " + ", ".join(f"{k}={v}" for k, v in sorted(counts.items())))
+        elif raw:
+            lines.extend(f"  {e['seq']:>4} {e['kind']} {json.dumps(e['data'], sort_keys=True)}"
+                         for e in t["events"])
+        else:
+            lines.extend(format_event_line(e["kind"], e["data"], seat=e.get("seat"),
+                                           seq=e["seq"], color=c) for e in t["events"])
+        lines.extend(format_calls_lines(t["calls"], color=c))
+    return lines
 
 
 def write_out(text: str, output: Path | None, *sealed: Path) -> None:
@@ -303,3 +364,13 @@ def write_out(text: str, output: Path | None, *sealed: Path) -> None:
     finally:
         if tmp is not None:
             tmp.unlink(missing_ok=True)
+
+
+def open_html_view(run: Path, lens: str, output: Path | None, *sealed: Path) -> Path:
+    """Write a trial/job HTML replay outside sealed `runs/` and open it in the default browser."""
+    import webbrowser
+
+    dest = output or Path(tempfile.gettempdir()) / f"loop-view-{run.name}.html"
+    write_out(render_html(run, lens), dest, *sealed)
+    webbrowser.open(dest.resolve().as_uri())
+    return dest

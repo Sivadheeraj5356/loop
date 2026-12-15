@@ -222,15 +222,14 @@ def _runner(agent: str, tdir: Path, opts: RunOpts, env_cls: type, bridge: Any = 
     try:
         if agent.startswith("py:"):
             module, _, attr = agent[3:].partition(":")
-            if os.getcwd() not in sys.path:
-                sys.path.insert(0, os.getcwd())  # like `python -m`: local seat modules import
+            sys.path.insert(0, os.getcwd()) if os.getcwd() not in sys.path else None
             return getattr(importlib.import_module(module), attr)
         if agent.startswith(("exec:", "harbor:")):
             from loop.harbor import make_seat
             return make_seat(agent, bridge, trial_dir=tdir,
                              free_text_contract=bool(getattr(env_cls, "free_text", False)),
                              unsafe_host_seats=opts.unsafe_host_seats)
-        from loop.llm import make_llm_seat  # lazy: pulls in httpx (and litellm on use)
+        from loop.llm import make_llm_seat
         return make_llm_seat(agent, trial_dir=tdir, max_turns=opts.limits.get("max_turns", 8))
     except (ImportError, AttributeError, ValueError, TypeError) as exc:
         raise _fail(f"unknown seat agent {agent!r}: {exc}") from exc
@@ -294,6 +293,8 @@ async def _run_one(env_cls: type, trial: Trial, trial_dir: Path, opts: RunOpts,
         clocks.setdefault("trial_timeout_sec", 3600.0)
     live = not opts.quiet and "human" not in agents  # a human seat prints its own view instead
     boundary = opts.stop_at and {"label": opts.stop_at[0], "value": opts.stop_at[1]}
+    if live:
+        from loop.export import format_event_line
     async def play_with(directory: Path, bridge: Any) -> Outcome:
         for seat_id, _ in trial.seats:
             (directory / "seats" / seat_id).mkdir(parents=True)
@@ -302,7 +303,7 @@ async def _run_one(env_cls: type, trial: Trial, trial_dir: Path, opts: RunOpts,
             def sink(e: Event) -> None:
                 writer.append(e)
                 if live and e.vis == "public":  # the live stream is public-lens only
-                    _say(f"[{trial.trial_id}] {e.kind} {json.dumps(e.data, sort_keys=True)}")
+                    _say(format_event_line(e.kind, e.data, seat=e.seat, prefix=trial.trial_id))
             def on_pause(state: dict[str, Any]) -> None:
                 store.write_state(directory, contract=trial.contract, params=trial.params,
                                   seed=trial.seed, env_state=state, boundary=boundary)
@@ -377,11 +378,15 @@ def _run_contract(path: Path, opts: RunOpts, *plan: Any) -> list[Outcome]:
     outcomes = asyncio.run(job)
     store.write_job_result(job_dir, {t.trial_id: o for t, o in zip(trials, outcomes, strict=True)})
     if not opts.quiet:
+        from loop.export import format_metrics_lines
         for trial, o in zip(trials, outcomes, strict=True):
             fault = f" fault={o.fault}" if o.fault else ""
             _say(f"{trial.trial_id}: {o.status}{fault} {o.public()['reason']}".rstrip())
+            for line in format_metrics_lines(o.public().get("metrics") or {}):
+                _say(line)
         lens = "kernel" if any(o.status == "error" for o in outcomes) else "public"
         _say(f"Next: loop inspect {job_dir.name} --lens {lens}")
+        _say(f"View: loop view {job_dir.name} --open")
         if any(o.fault == "infra" for o in outcomes):
             _say(f"Log:  {job_dir}/job.log")
     return outcomes
@@ -448,38 +453,41 @@ def run(
 
 @app.command()
 def inspect(target: Target, as_json: AsJson = False,
-            lens: Annotated[str, Opt(help="public | seat:<id> | kernel")] = "public") -> None:
+            lens: Annotated[str, Opt(help="public | seat:<id> | kernel")] = "public",
+            summary: Annotated[bool, Opt("--summary", help="Compact metrics & counts.")] = False,
+            raw: Annotated[bool, Opt("--raw", help="Raw JSON lines per event.")] = False) -> None:
     """Show a job's trials (or one trial) through a visibility lens."""
+    from loop import export as ex
     try:
         job, trial_dirs = store.trial_dirs(store.find_run(RUNS, target))
         trials = [store.trial_view(d, lens) for d in trial_dirs]
     except ValueError as exc:
         raise _fail(str(exc)) from exc
     if as_json:
-        return typer.echo(json.dumps({"job": job, "lens": lens, "trials": trials}))
-    for t in trials:
-        r = t["result"] or {"status": "unsealed"}
-        typer.echo(f"{t['trial_id']}: {r['status']} ({lens} lens) {r.get('reason') or ''}".rstrip())
-        for e in t["events"]:
-            typer.echo(f"  {e['seq']:>4} {e['kind']} {json.dumps(e['data'], sort_keys=True)}")
-        for seat_id, rows in t["calls"].items():
-            typer.echo(f"  {seat_id}: {len(rows)} model call(s) in seats/{seat_id}/calls.jsonl")
+        body = [ex.summarize_trial(t) for t in trials] if summary else trials
+        return _say(json.dumps({"job": job, "lens": lens, "trials": body}))
+    for line in ex.render_inspect_text(trials, lens, summary=summary, raw=raw):
+        _say(line)
 
 
-def _emit_export(target: str, output: Path | None, build: Any) -> None:
-    from loop import export as ex  # lazy: pulls in jsonschema
+def _emit_export(target: str, output: Path | None, build: Any,
+                 open_lens: str | None = None) -> None:
+    from loop import export as ex  # lazy: keeps CLI startup fast
     try:
         run = store.find_run(RUNS, target)
-        ex.write_out(build(ex, run), output, RUNS,
-                     run.parent if (run.parent / "config.json").is_file() else run)
+        sealed = (RUNS, run.parent if (run.parent / "config.json").is_file() else run)
+        (_say(f"Opened {ex.open_html_view(run, open_lens, output, *sealed)}")
+         if open_lens is not None else ex.write_out(build(ex, run), output, *sealed))
     except (ValueError, OSError) as exc:
         raise _fail(str(exc)) from exc
 
 
 @app.command()
-def view(target: Target, lens: Lens = "public", output: OutFile = None) -> None:
+def view(target: Target, lens: Lens = "public", output: OutFile = None,
+         browser: Annotated[bool, Opt("--open", help="Save & open in browser.")] = False) -> None:
     """Render a self-contained HTML replay of a job or trial."""
-    _emit_export(target, output, lambda ex, run: ex.render_html(run, lens))
+    _emit_export(target, output, lambda ex, run: ex.render_html(run, lens),
+                 lens if browser else None)
 
 
 @app.command()
@@ -507,8 +515,8 @@ def kit(as_json: AsJson = False) -> None:
 def _load_template(kind: str) -> str:
     src = importlib.resources.files("loop").joinpath(f"{kind}.template")
     try:
-        p = src if src.is_file() else Path(__file__).resolve().parents[2] / f"examples/{kind}.py"
-        return p.read_text(encoding="utf-8")
+        return (src if src.is_file() else Path(__file__).resolve().parents[2]
+                / f"examples/{kind}.py").read_text(encoding="utf-8")
     except OSError as exc:
         raise _fail(f"bundled {kind!r} template missing: {exc}") from exc
 
