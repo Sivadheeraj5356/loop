@@ -57,8 +57,6 @@ from typing import Any
 import httpx
 import pytest
 
-pytestmark = pytest.mark.xfail(strict=True, reason="S2 red: not implemented yet")
-
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 TOKEN_RE = re.compile(r"/mcp/[A-Za-z0-9_-]{32,}")
