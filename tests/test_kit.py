@@ -884,6 +884,59 @@ def test_kit_catalog_is_json_and_every_snippet_runs() -> None:
     assert "(sender, recipient)" in by_name["PrivateDMs"]["visibility"]
 
 
+@pytest.mark.xfail(strict=True, reason="v022: TickKit doc lacks public-role / --from guidance")
+async def test_tickkit_doc_teaches_public_roles_and_resume_with_a_runnable_stateful_snippet(
+        ) -> None:
+    (entry,) = [e for e in kit.kit_catalog() if e["name"] == "TickKit"]
+    for needle in ("`SeatSpec.role` is PUBLIC", "vis=(seat,)", 'vis="kernel"', "`--from`",
+                   "setup(ctx)", "EMPTY log", "never deal"):
+        assert needle in entry["summary"], needle
+    for needle in ("(TickState)", "ctx.trial.params", 'ctx.rng("deal", 0)', 'emit("brief"',
+                   "vis=(", "self.ledger.balances["):
+        assert needle in entry["snippet"], needle
+    scope: dict[str, Any] = {}
+    exec(compile(entry["snippet"], "TickKit", "exec"), scope)
+    contract = next(v for k, v in scope.items() if isinstance(v, type) and k != "TickKit"
+                    and issubclass(v, kit.TickKit))
+    seats = tuple(s.seat_id for s in contract().seats({"cash": 5}))
+    trial = Trial("t0", "snippet", {"cash": 5}, 7, "main", tuple((s, "x") for s in seats))
+    runners = dict.fromkeys(seats, random_seat)
+    first: list[Event] = []
+    saved: list[dict[str, Any]] = []
+    paused = await run_trial(contract(), trial, runners, first.append, stop_at=("tick", 0),
+                             on_pause=saved.append)
+    assert paused.status == "paused", paused
+    again: list[Event] = []
+    done = await run_trial(contract(), trial, runners, again.append, initial_state=saved[0])
+    assert done.status == "completed", done
+    briefs = [[(e.vis, e.data) for e in log if e.kind == "brief"] for log in (first, again)]
+    assert briefs[0] and briefs[0] == briefs[1]  # re-emitted from the restored state
+    assert all(len(vis) == 1 for vis, _ in briefs[0])  # each brief is that seat's secret
+    assert all(not e.kind == "brief" for e in redact(first, "public"))
+    assert "5" in {str(data.get("cash")) for _, data in briefs[0]}  # ctx.trial.params reached
+
+
+@pytest.mark.xfail(strict=True, reason="v022: AtomicLedger annotations / wording")
+def test_ledger_annotations_and_errors_say_what_amounts_it_takes() -> None:
+    import typing
+    from decimal import Decimal
+
+    for method, arg in ((kit.AtomicLedger.transfer, "amount"), (kit.AtomicLedger.hold, "amount")):
+        assert typing.get_type_hints(method)[arg] == Decimal | int | float | str
+    init = typing.get_type_hints(kit.AtomicLedger.__init__)["balances"]
+    assert typing.get_args(init)[1] == Decimal | int | float | str
+    ledger = kit.AtomicLedger({"a": "1.5", "b": Decimal("0.25")})
+    with pytest.raises(kit.KitError, match=r"positive.*below 1e12 credits.*do not pre-scale"):
+        ledger.transfer("a", "b", 0)
+    with pytest.raises(kit.KitError, match=r"non-negative.*<= 6 decimals"):
+        kit.AtomicLedger({"a": -1})
+    with pytest.raises(kit.KitError, match=r"total must be below 1e12 credits.*do not pre-scale"):
+        kit.AtomicLedger({"a": 6 * 10**11, "b": 6 * 10**11})
+    (entry,) = [e for e in kit.kit_catalog() if e["name"] == "AtomicLedger"]
+    assert 'Decimal("0.25")' in entry["snippet"]
+    assert 'ledger.balances["a"]  # Decimal' in entry["snippet"]
+
+
 async def test_s6a_audit_p0_regressions() -> None:
     # 1. inf/nan rejected on OrderItem & OrderProposal
     with pytest.raises(ValueError):
