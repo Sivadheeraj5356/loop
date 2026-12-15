@@ -36,8 +36,6 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-pytestmark = pytest.mark.xfail(strict=True, reason="S4 red")
-
 ROOT = Path(__file__).resolve().parents[1]
 RL_PATH = ROOT / "src" / "loop" / "rl.py"
 EXAMPLE = ROOT / "examples" / "sealed_bid.py"
@@ -820,3 +818,63 @@ def test_harvest_empty_job_dir_returns_empty_list(tmp_path: Path) -> None:
         return 1.0
 
     assert harvest(tmp_path, reward_fn) == [] and not called
+
+
+async def test_stale_token_settles_without_retry_and_retry_after_excluded_from_timeout(
+    tmp_path: Path,
+) -> None:
+    import time
+
+    from loop.core import ActionAck, ActionSpec, ObsBatch
+    from loop.rl import generate, make_rl_seat
+    from loop.store import read_jsonl
+
+    seen_timeouts: list[float] = []
+    attempt = 0
+
+    class _CapturingClient(httpx.AsyncClient):
+        async def post(self, *args: Any, **kwargs: Any) -> httpx.Response:  # type: ignore[override]
+            seen_timeouts.append(float(kwargs["timeout"]))
+            return await super().post(*args, **kwargs)
+
+    def rate_then_ok(_req: httpx.Request) -> httpx.Response:
+        nonlocal attempt
+        attempt += 1
+        if attempt == 1:
+            return httpx.Response(429, headers={"retry-after": "0.15"}, json={"error": "rate"})
+        return _vllm_reply("bid 5", [11], [-0.1])
+
+    t0 = time.monotonic()
+    async with _CapturingClient(transport=httpx.MockTransport(rate_then_ok)) as client:
+        out = await generate([1, 2], {}, endpoint=VLLM_URL, client=client, timeout_s=1.0)
+    assert out["completion_ids"] == [11] and time.monotonic() - t0 >= 0.12
+    assert len(seen_timeouts) == 2 and seen_timeouts[1] > 0.9, "Retry-After charged to timeout_s"
+
+    class _StalePort:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def action_specs(self, _seat_id: str) -> tuple[ActionSpec, ...]:
+            return (ActionSpec("bid", "Bid.", BID_SCHEMA),)
+
+        async def observe(self, _seat_id: str, cursor: int, _timeout_s: float = 0.0) -> ObsBatch:
+            if self.calls:
+                return ObsBatch("ended", cursor, None, ())
+            return ObsBatch("ready", cursor, "seat_0:1", (), 5.0)
+
+        async def act(self, _s: str, _a: str, _n: str, _p: dict[str, Any]) -> ActionAck:
+            self.calls += 1
+            return ActionAck("rejected", "stale_token")
+
+    tinker_calls = 0
+
+    def tinker(_p: list[int], _s: dict[str, Any]) -> dict[str, Any]:
+        nonlocal tinker_calls
+        tinker_calls += 1
+        return {"completion_ids": _byte_encode("bid 5"), "logprobs": [-0.1] * 5, "text": "bid 5"}
+
+    seat = make_rl_seat(_byte_encode, _parse_bid, trial_dir=tmp_path, tinker_fn=tinker, max_turns=4)
+    await seat("seat_0", _StalePort(), random.Random(0))
+    assert tinker_calls == 1, "stale_token must stop retrying immediately"
+    rows = read_jsonl(tmp_path / "seats" / "seat_0" / "turns.jsonl")
+    assert len(rows) == 1 and rows[0]["action_ids"] == []
