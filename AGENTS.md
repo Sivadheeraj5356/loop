@@ -20,7 +20,7 @@ No sub-packages or unlisted files in `src/loop/`. Every file has a hard CI LOC c
 1. **Honor the slice card:** Work strictly inside the assigned slice card (`slices/S*.md`) and owned files. Only the kernel author edits `core.py`, `store.py`, or `cli.py`.
 2. **Red → Green TDD on `main`:** Failing behavioral & Hypothesis property tests land first (as `xfail(strict=True)` so `main` stays green); remove `xfail` as tests pass.
 3. **Verify real behavior:** Test contracts, invariants, and real serialized bytes—never mocks mirroring implementation logic or wall-clock speedups.
-4. **Separate structural from behavioral commits:** Prefix `tidy:` (pure refactor/de-slop, zero test changes), `feat:`/`fix:` (behavior + tests), `rip:` (delete & rewrite).
+4. **Commit often (atomic local checkpoints):** Separate structural from behavioral commits (`tidy:` pure refactor/de-slop, `feat:`/`fix:` behavior + tests, `test:` red tests, `rip:` delete & rewrite). Commit locally after every small cohesive unit/file/fix passes targeted tests (and run `make check` before the final commit) so any change rolls back cleanly. Never run `git push` from a coding agent; the orchestrator pushes verified green checkpoints to `origin/main`.
 5. **Anti-mudball guardrails (CI-enforced):**
    - `core.py` imports Python stdlib only; `rl.py` never imports `loop.llm` or `litellm`.
    - Cyclomatic complexity `C901 ≤ 12`; **zero `# noqa: C901`** suppressions.
