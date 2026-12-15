@@ -445,3 +445,19 @@ async def test_seat_out_of_turns_returns_and_the_kernel_voids_the_trial(tmp_path
                   trial_timeout_sec=60.0), timeout=10)
     assert len(sent) == 3, "max_turns bounds model calls per decision"
     assert (out.status, out.fault) == ("void", "agent") and "seat_0" in out.reason
+
+
+@pytest.mark.xfail(strict=True, reason="P0-5: a missing provider key is the harness's fault")
+@pytest.mark.parametrize(("model", "var"), [("anthropic/claude-opus-5-5", "ANTHROPIC_API_KEY"),
+                                            ("openai/gpt-5", "OPENAI_API_KEY")])
+async def test_missing_api_key_is_an_infra_error_not_an_agent_crash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, model: str, var: str
+) -> None:
+    from loop.core import InfraError
+    from loop.llm import make_llm_seat
+
+    monkeypatch.delenv(var, raising=False)
+    seat = make_llm_seat(model, trial_dir=tmp_path,
+                         transport=httpx.MockTransport(lambda r: httpx.Response(500)))
+    with pytest.raises(InfraError, match=f"missing {var}"):
+        await seat("seat_0", FakePort(), random.Random(0))

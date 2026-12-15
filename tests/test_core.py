@@ -24,11 +24,12 @@ import random
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
+from pydantic import BaseModel, Field
 
 FIXTURE = Path(__file__).parent / "fixtures" / "sealed_bid.events.jsonl"
 SEAT_POOL = ["seat_0", "seat_1", "seat_10", "seat_1_x", "s"]
@@ -109,14 +110,23 @@ class CounterEnv:
         from loop.core import ActionSpec
 
         self.spec_calls += 1
+        if self.fail_in == "action_specs":
+            raise RuntimeError(f"env action_specs boom {self.secret}")
         if seat_id in self.paused or self.acted.get(seat_id, 0) >= self.turns:
             return ()
         return (ActionSpec("add", "Add n to the shared counter.", ADD_SCHEMA),)
+
+    def awaiting(self, seat_id: str) -> bool:
+        if self.fail_in == "awaiting":
+            raise RuntimeError(f"env awaiting boom {self.secret}")
+        return seat_id not in self.paused and self.acted.get(seat_id, 0) < self.turns
 
     async def act(self, seat_id: str, action_id: str, name: str, payload: dict) -> Any:
         from loop.core import ActionAck
 
         await asyncio.sleep(0)  # yield so concurrent callers interleave
+        if self.fail_in == "act":
+            raise RuntimeError(f"env act boom {self.secret}")
         n = payload.pop("n")  # mutating our copy must never reach the caller or the log
         if n == 4:
             return ActionAck("rejected", "env_rule")
@@ -137,7 +147,8 @@ class CounterEnv:
         deadline = loop.time() + self.idle_sec
         while len(self.acted) < self.n_seats and loop.time() < deadline:
             await asyncio.sleep(0.01)
-        return Outcome("completed", metrics={"total": self.total})
+        total = float("nan") if self.fail_in == "metrics" else self.total
+        return Outcome("completed", metrics={"total": total})
 
     async def close(self, ctx: Any) -> None:
         self.closed += 1
@@ -973,3 +984,393 @@ def test_random_payload_generates_schema_valid_payloads(schema: dict, seed: int)
     assert schema_error(payload, schema) is None
     json.dumps(payload, allow_nan=False)
     assert random_payload(schema, random.Random(seed)) == payload, "must be rng-deterministic"
+
+
+# ------------------------------------------------------- S1 sign-off P0 regressions
+
+P0_1 = pytest.mark.xfail(strict=True, reason="P0-1: Environment.awaiting / frozen action_specs")
+P0_2 = pytest.mark.xfail(strict=True, reason="P0-2: Pydantic v2 JSON Schema support")
+P0_3 = pytest.mark.xfail(strict=True, reason="P0-3: emit() snapshots Event.data per seat")
+P0_4 = pytest.mark.xfail(strict=True, reason="P0-4: contract crashes are fault='env'")
+
+
+class TurnEnv:
+    """Sequential game: seats move strictly in order, one move each; the catalog is frozen."""
+
+    def __init__(self) -> None:
+        self.moves: list[str] = []
+        self.done = asyncio.Event()
+
+    def seats(self, params: dict) -> tuple:
+        from loop.core import SeatSpec
+
+        return (SeatSpec("seat_0", "player"), SeatSpec("seat_1", "player"))
+
+    async def start(self, ctx: Any) -> None:
+        return None
+
+    def action_specs(self, seat_id: str) -> tuple:
+        from loop.core import ActionSpec
+
+        return (ActionSpec("add", "Add n.", ADD_SCHEMA),)
+
+    def awaiting(self, seat_id: str) -> bool:
+        return len(self.moves) < 2 and seat_id == f"seat_{len(self.moves)}"
+
+    async def act(self, seat_id: str, action_id: str, name: str, payload: dict) -> Any:
+        from loop.core import ActionAck
+
+        self.moves.append(seat_id)
+        if len(self.moves) == 2:
+            self.done.set()
+        return ActionAck("accepted")
+
+    async def wait(self, ctx: Any) -> Any:
+        from loop.core import Outcome
+
+        await self.done.wait()
+        return Outcome("completed", metrics={"moves": len(self.moves)})
+
+    async def close(self, ctx: Any) -> None:
+        return None
+
+
+@P0_1
+async def test_sequential_game_has_a_frozen_catalog_but_no_token_until_its_turn() -> None:
+    from loop.core import MediatedPort, run_trial
+
+    env = TurnEnv()
+    port = MediatedPort(env, _trial())
+    catalog = port.action_specs("seat_1")
+    assert [s.name for s in catalog] == ["add"], "tools/list must never be empty before a turn"
+    port.begin(5.0)  # t=0: the barrier is up and seat_0 is on the move
+    first, second = await port.observe("seat_0", 0), await port.observe("seat_1", 0)
+    assert (first.status, second.status) == ("ready", "waiting")
+    assert first.action_token and second.action_token is None
+    assert port.action_specs("seat_1") == catalog, "the catalog is frozen while waiting"
+    early = await port.act("seat_1", "seat_1:1", "add", {"n": 1})
+    assert (early.status, early.code) == ("rejected", "stale_token") and env.moves == []
+    assert (await port.act("seat_0", first.action_token, "add", {"n": 1})).status == "accepted"
+    after = await port.observe("seat_1", 0)
+    assert after.status == "ready" and after.action_token
+    assert (await port.observe("seat_0", 0)).action_token is None
+    assert port.action_specs("seat_0") == catalog, "acting never shrinks the catalog"
+    assert (await port.act("seat_1", after.action_token, "add", {"n": 2})).status == "accepted"
+    assert env.moves == ["seat_0", "seat_1"]
+
+    from loop.core import random_seat
+
+    played = TurnEnv()
+    out = await asyncio.wait_for(
+        run_trial(played, _trial(), {"seat_0": random_seat, "seat_1": random_seat}), timeout=10)
+    assert out.status == "completed" and played.moves == ["seat_0", "seat_1"]
+
+
+@P0_1
+async def test_seat_with_a_catalog_that_is_never_awaited_is_not_absent() -> None:
+    from loop.core import run_trial
+
+    env = CounterEnv(idle_sec=0.2)
+    env.paused.add("seat_1")  # seat_1 keeps its tools yet never owes a decision
+    env.action_specs = lambda seat_id: TurnEnv().action_specs(seat_id)  # frozen catalog
+    out = await run_trial(env, _trial(), {"seat_0": _act_once, "seat_1": _do_nothing})
+    assert (out.status, out.fault) == ("completed", None)
+
+
+# ------------------------------------------------------------ P0-2: Pydantic schemas
+
+
+class Item(BaseModel):
+    sku: str
+    qty: int = Field(gt=0)
+    price: float = Field(gt=0, lt=1000)
+
+
+class Order(BaseModel):
+    side: Literal["buy"]
+    note: str | None = None  # Optional[str]
+    items: list[Item]
+    tags: dict[str, str]
+    floor: int = Field(le=-5)
+
+
+_GOOD_ORDER = {"side": "buy", "note": None, "tags": {"k": "v"}, "floor": -5,
+               "items": [{"sku": "a", "qty": 1, "price": 0.5}]}
+
+
+@P0_2
+def test_pydantic_v2_model_schema_loads_validates_and_samples() -> None:
+    import jsonschema
+
+    from loop.core import ActionSpec, random_payload, schema_error
+
+    schema = Order.model_json_schema()
+    assert "$defs" in schema and "anyOf" in json.dumps(schema) and "$ref" in json.dumps(schema)
+    spec = ActionSpec("order", "Place an order.", schema)
+    assert schema_error(_GOOD_ORDER, spec.json_schema) is None
+    assert schema_error({**_GOOD_ORDER, "note": "hi"}, schema) is None
+    item = _GOOD_ORDER["items"][0]
+    bad = [
+        {**_GOOD_ORDER, "side": "sell"},
+        {**_GOOD_ORDER, "note": 5},
+        {**_GOOD_ORDER, "floor": -4},
+        {**_GOOD_ORDER, "tags": {"k": 1}},
+        {**_GOOD_ORDER, "items": [{**item, "qty": 0}]},
+        {**_GOOD_ORDER, "items": [{**item, "price": 1000}]},
+        {**_GOOD_ORDER, "items": [{"qty": 1, "price": 1.0}]},
+        {**_GOOD_ORDER, "items": "none"},
+        {k: v for k, v in _GOOD_ORDER.items() if k != "tags"},
+    ]
+    for payload in bad:
+        with pytest.raises(jsonschema.ValidationError):
+            jsonschema.validate(payload, schema)
+        assert schema_error(payload, schema), f"accepted {payload}"
+    sizes = set()
+    for seed in range(60):
+        payload = random_payload(schema, random.Random(seed))
+        jsonschema.validate(payload, schema)
+        assert schema_error(payload, schema) is None
+        Order.model_validate(payload)
+        json.dumps(payload, allow_nan=False)
+        sizes.add(len(payload["items"]))
+    assert len(sizes) > 1 and max(sizes) > 0, "nested $ref items must actually be sampled"
+
+
+_VERDICTS: list[tuple[Any, dict, bool]] = [
+    ("x", {"type": ["string", "null"]}, True),
+    (None, {"type": ["string", "null"]}, True),
+    (3, {"type": ["string", "null"]}, False),
+    (1, {"const": 1}, True),
+    (True, {"const": 1}, False),
+    (1, {"const": True}, False),
+    ("buy", {"const": "buy", "type": "string"}, True),
+    (True, {"enum": [1, 2]}, False),
+    (1, {"enum": [True, "a"]}, False),
+    (False, {"enum": [0]}, False),
+    (2, {"enum": [1, 2]}, True),
+    (0, {"type": "integer", "exclusiveMinimum": 0}, False),
+    (1, {"type": "integer", "exclusiveMinimum": 0}, True),
+    (10, {"type": "number", "exclusiveMaximum": 10}, False),
+    (9.99, {"type": "number", "exclusiveMaximum": 10}, True),
+    (-6, {"type": "integer", "maximum": -5}, True),
+    (-4, {"type": "integer", "maximum": -5}, False),
+    ({"a": "s"}, {"type": "object", "additionalProperties": {"type": "string"}}, True),
+    ({"a": 1}, {"type": "object", "additionalProperties": {"type": "string"}}, False),
+    ({"a": 1}, {"type": "object", "properties": {"a": {"type": "integer"}},
+                "additionalProperties": {"type": "string"}}, True),
+    ([1, "a", None, {"k": []}], {"type": "array"}, True),
+    ([1, 2, 3], {"type": "array", "maxItems": 2}, False),
+    (3, {"$ref": "#/definitions/N", "definitions": {"N": {"type": "integer", "maximum": 3}}}, True),
+    (5, {"$ref": "#/definitions/N", "definitions": {"N": {"type": "integer", "maximum": 3}}},
+     False),
+    ([5], {"type": "array", "items": {"$ref": "#/$defs/N"},
+           "$defs": {"N": {"$ref": "#/$defs/M"}, "M": {"type": "string"}}}, False),
+    ("a", {"oneOf": [{"type": "integer"}, {"type": "string"}]}, True),
+    (1.5, {"oneOf": [{"type": "integer"}, {"type": "string"}]}, False),
+    (None, {"anyOf": [{"type": "integer", "minimum": 3}, {"type": "null"}]}, True),
+    (2, {"anyOf": [{"type": "integer", "minimum": 3}, {"type": "null"}]}, False),
+    ("abc", {"type": "string", "format": "email", "$schema": "x", "default": "d",
+             "examples": ["e"], "title": "T"}, True),
+    (7, {}, True),
+    (-1, {"minimum": 0}, False),
+]
+
+
+@P0_2
+def test_schema_error_understands_the_pydantic_v2_keyword_set() -> None:
+    import jsonschema
+
+    from loop.core import ActionSpec, schema_error
+
+    for value, schema, ok in _VERDICTS:
+        ActionSpec("act", "x", {"type": "object", "properties": {"v": schema}})
+        try:
+            jsonschema.validate(value, schema)
+            reference = True
+        except jsonschema.ValidationError:
+            reference = False
+        assert reference is ok, f"test table disagrees with jsonschema: {value!r} {schema}"
+        assert (schema_error(value, schema) is None) is ok, f"{value!r} vs {schema}"
+    assert schema_error("abc", {"type": "string", "pattern": "^z"}) is None, "pattern is ignored"
+
+
+_SAMPLED: list[dict] = [
+    {"type": "integer", "maximum": -5},
+    {"type": "integer", "minimum": -9, "maximum": -7},
+    {"type": "integer", "exclusiveMinimum": 0, "exclusiveMaximum": 2},
+    {"type": "integer", "exclusiveMinimum": -3},
+    {"type": "integer", "exclusiveMaximum": -3},
+    {"type": "integer", "minimum": 0.5, "maximum": 3.5},
+    {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1e-9},
+    {"type": "number", "minimum": -2.5, "maximum": -1.5},
+    {"type": "number", "maximum": -0.5},
+    {"type": "number", "exclusiveMinimum": 2},
+    {"type": ["string", "null"]},
+    {"anyOf": [{"type": "integer", "exclusiveMinimum": 0}, {"type": "null"}]},
+    {"oneOf": [{"type": "boolean"}, {"type": "string", "minLength": 2}]},
+    {"const": "buy", "type": "string"},
+    {"enum": [1, "a", None]},
+    {"type": "array"},
+    {"type": "array", "minItems": 2},
+    {"type": "array", "items": {"$ref": "#/definitions/N"}, "minItems": 1,
+     "definitions": {"N": {"type": "integer", "exclusiveMaximum": 0}}},
+    {"type": "object", "additionalProperties": {"type": "string"}},
+    {"type": "string", "format": "date", "pattern": ".*", "default": "x", "examples": ["y"]},
+    {"type": "null"},
+    {},
+]
+
+
+@P0_2
+def test_random_payload_samples_every_supported_shape_validly() -> None:
+    import jsonschema
+
+    from loop.core import random_payload, schema_error
+
+    for schema in _SAMPLED:
+        seen = set()
+        for seed in range(40):
+            payload = random_payload(schema, random.Random(seed))
+            jsonschema.validate(payload, schema)
+            assert schema_error(payload, schema) is None, f"{payload!r} vs {schema}"
+            assert random_payload(schema, random.Random(seed)) == payload
+            seen.add(json.dumps(payload, allow_nan=False))
+        if "anyOf" in schema or "oneOf" in schema or isinstance(schema.get("type"), list):
+            assert len({s == "null" or s[0] for s in seen}) > 1, f"one branch only: {schema}"
+    assert random_payload({"type": "array"}, random.Random(0)) == []
+    assert random_payload({"type": "integer", "exclusiveMinimum": 0, "exclusiveMaximum": 2},
+                          random.Random(0)) == 1
+
+
+@P0_2
+def test_actionspec_requires_only_a_json_serializable_schema_object() -> None:
+    from loop.core import ActionSpec
+
+    rejected = [
+        None, [], "object",
+        {"type": "integer", "maximum": float("nan")},
+        {"type": "string", "default": {1, 2}},
+        {"type": "object", "additionalProperties": "yes"},
+        {"type": "object", "additionalProperties": None},
+    ]
+    for schema in rejected:
+        with pytest.raises(ValueError, match="(?i)schema"):
+            ActionSpec("act", "x", schema)
+    accepted = [
+        {"type": "object", "properties": {"x": {"anyOf": [{"type": "integer"}]}}},
+        {"type": ["integer", "null"]},
+        {"type": "string", "pattern": "^a+$", "format": "email"},
+        {"type": "array"},
+        {"type": "object", "additionalProperties": {"type": "string"}},
+        {"$schema": "https://json-schema.org/draft/2020-12/schema", "properties": {}},
+        Order.model_json_schema(),
+    ]
+    for schema in accepted:
+        assert ActionSpec("act", "x", schema).json_schema == schema
+
+
+# --------------------------------------------------------- P0-3: emit() snapshots
+
+
+@P0_3
+async def test_contract_mutating_data_after_emit_cannot_rewrite_the_log_or_views() -> None:
+    env, ctx, port = await _ported()
+    data = {"book": {"bids": [1]}}
+    event = ctx.emit("book", data)
+    data["book"]["bids"].append(999)
+    data["leak"] = "late secret"
+    want = {"book": {"bids": [1]}}
+    assert event.data == want and port.events[-1].data == want
+    for seat_id in ("seat_0", "seat_1"):
+        assert (await port.observe(seat_id, 0)).events[-1].data == want
+    n, seen = len(port.events), (await port.observe("seat_0", 0)).cursor
+    for bad in ({"x": float("nan")}, {"x": float("inf")}, {"x": {1, 2}}, {"x": object()}):
+        with pytest.raises((TypeError, ValueError)):
+            ctx.emit("bad", bad)  # no sink here: the kernel itself must refuse non-JSON data
+    assert len(port.events) == n and (await port.observe("seat_0", 0)).cursor == seen
+
+
+@P0_3
+async def test_seat_mutating_observed_event_data_cannot_reach_the_log_or_other_seats() -> None:
+    from loop.core import seat_port
+
+    env, ctx, port = await _ported()
+    ctx.emit("book", {"book": {"bids": [1]}, "note": "ok"})
+    want = {"book": {"bids": [1]}, "note": "ok"}
+    mine = (await seat_port(port, "seat_0").observe("seat_0", 0)).events[-1]
+    mine.data["note"] = "tampered"
+    mine.data["book"]["bids"].append(999)
+    mine.data["injected"] = True
+    assert port.events[-1].data == want, "a seat rewrote the kernel log"
+    theirs = (await seat_port(port, "seat_1").observe("seat_1", 0)).events[-1]
+    assert theirs.data == want, "a seat's mutation leaked into another seat's live view"
+    theirs.data["book"]["bids"].clear()
+    assert port.events[-1].data == want
+
+
+# ------------------------------------------------- P0-4: contract faults are "env"
+
+
+async def _act_swallowing_errors(seat_id: str, port: Any, rng: Any) -> None:
+    """Stands in for an MCP bridge: the crash surfaces outside any seat task's control."""
+    try:
+        obs = await _until_ready(port, seat_id)
+        await port.act(seat_id, obs.action_token, "add", {"n": 1})
+    except Exception:
+        pass
+    await asyncio.Event().wait()
+
+
+@P0_4
+@pytest.mark.parametrize("fail_in", ["act", "action_specs", "awaiting"])
+@pytest.mark.parametrize("runner", [_act_once, _act_swallowing_errors])
+async def test_contract_crash_mid_trial_is_an_env_fault(fail_in: str, runner: Any) -> None:
+    from loop.core import run_trial
+
+    secret = "sk-ENV-SECRET"
+    env = CounterEnv(fail_in=fail_in, wait_forever=True, secret=secret)
+    events: list[Any] = []
+    out = await asyncio.wait_for(
+        run_trial(env, _trial(), {"seat_0": runner, "seat_1": runner}, events.append,
+                  trial_timeout_sec=30.0), timeout=10)
+    assert (out.status, out.fault) == ("error", "env"), out
+    assert f"env {fail_in} boom" in out.reason and "RuntimeError" in out.reason
+    assert env.closed == 1 and events[-1].kind == "trial.end"
+    assert events[-1].data == {"status": "error", "fault": "env", "metrics": {},
+                               "reason": "env error"}
+    assert secret not in _dump(events)
+
+
+async def test_infra_error_inside_the_contract_stays_an_infra_fault() -> None:
+    from loop.core import InfraError, run_trial
+
+    env = CounterEnv(wait_forever=True)
+
+    async def act(seat_id: str, action_id: str, name: str, payload: dict) -> Any:
+        raise InfraError("ledger backend down")
+
+    env.act = act
+    out = await asyncio.wait_for(
+        run_trial(env, _trial(), {"seat_0": _act_once, "seat_1": _connect_and_hang}), timeout=10)
+    assert (out.status, out.fault) == ("error", "infra") and "ledger" in out.reason
+
+
+@P0_4
+@pytest.mark.parametrize("with_sink", [False, True])
+async def test_non_json_outcome_metrics_are_an_env_fault_not_infra(with_sink: bool) -> None:
+    from loop.core import run_trial
+
+    def strict_sink(event: Any) -> None:
+        json.dumps(event.to_dict(), allow_nan=False)
+        events.append(event)
+
+    events: list[Any] = []
+    out = await run_trial(CounterEnv(fail_in="metrics"), _trial(),
+                          {"seat_0": _act_once, "seat_1": _act_once},
+                          strict_sink if with_sink else None)
+    assert (out.status, out.fault) == ("error", "env"), out
+    assert out.metrics == {} and "contract" in out.reason
+    json.dumps(out.public(), allow_nan=False)
+    if with_sink:
+        assert [e.kind for e in events].count("trial.end") == 1
+        assert events[-1].data["fault"] == "env"

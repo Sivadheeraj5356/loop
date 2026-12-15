@@ -313,3 +313,82 @@ async def test_same_seed_is_reproducible_and_seed_changes_secrets() -> None:
     c, _ = await _run(43, {})
     assert strip(a) == strip(b)
     assert strip(a) != strip(c)
+
+
+# ------------------------------------------------------- S1 sign-off P0 regressions
+
+DATACLASS_CONTRACT = '''
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass, field
+
+from loop.core import ActionAck, ActionSpec, EnvContext, Outcome, SeatSpec
+
+GO = ActionSpec("go", "Move.", {"type": "object", "properties": {}})
+
+
+@dataclass
+class Board:
+    moves: dict[str, int] = field(default_factory=dict)
+
+
+@dataclass
+class DataclassEnv:
+    board: Board = field(default_factory=Board)
+    done: asyncio.Event = field(default_factory=asyncio.Event)
+
+    def seats(self, params: dict) -> tuple[SeatSpec, ...]:
+        return (SeatSpec("seat_0", "player"),)
+
+    async def start(self, ctx: EnvContext) -> None:
+        ctx.emit("deal", {"n": 1})
+
+    def action_specs(self, seat_id: str) -> tuple[ActionSpec, ...]:
+        return (GO,)
+
+    def awaiting(self, seat_id: str) -> bool:
+        return seat_id not in self.board.moves
+
+    async def act(self, seat_id: str, action_id: str, name: str, payload: dict) -> ActionAck:
+        self.board.moves[seat_id] = 1
+        self.done.set()
+        return ActionAck("accepted")
+
+    async def wait(self, ctx: EnvContext) -> Outcome:
+        await self.done.wait()
+        return Outcome("completed", None, {"moves": len(self.board.moves)}, "normal")
+
+    async def close(self, ctx: EnvContext) -> None:
+        return None
+'''
+
+
+@pytest.mark.xfail(strict=True, reason="P0-5: contract module registered in sys.modules")
+def test_contract_using_future_annotations_and_dataclass_loads_and_runs(tmp_path: Path) -> None:
+    contract = tmp_path / "dc_contract.py"
+    contract.write_text(DATACLASS_CONTRACT)
+    proc = _loop(tmp_path, "run", str(contract), "-s", "policy:random", "--quiet")
+    assert "Traceback" not in proc.stderr
+    kernel, _ = _inspect(tmp_path, "kernel")
+    assert kernel["trials"][0]["result"]["status"] == "completed"
+    assert kernel["trials"][0]["result"]["metrics"] == {"moves": 1}
+
+
+@pytest.mark.xfail(strict=True, reason="P0-1: Environment.awaiting is part of the contract")
+def test_contract_without_awaiting_is_not_an_environment(tmp_path: Path) -> None:
+    contract = tmp_path / "no_awaiting.py"
+    contract.write_text(EXAMPLE.read_text().replace("def awaiting(", "def owes("))
+    proc = _loop(tmp_path, "run", str(contract), "-s", "2@policy:random", check=False)
+    assert proc.returncode == 2 and "exactly one Environment class" in proc.stderr
+    assert not (tmp_path / "runs").exists()
+
+
+@pytest.mark.xfail(strict=True, reason="P0-1: sealed_bid keeps a frozen catalog")
+async def test_sealed_bid_catalog_is_frozen_and_awaiting_tracks_the_bid() -> None:
+    env = _load_env()
+    catalog = env.action_specs("seat_0")
+    assert [s.name for s in catalog] == ["bid"] and env.awaiting("seat_0")
+    await env.act("seat_0", "seat_0:1", "bid", {"amount": 3})
+    assert env.action_specs("seat_0") == catalog, "bidding must not shrink the tool catalog"
+    assert not env.awaiting("seat_0") and env.awaiting("seat_1")
