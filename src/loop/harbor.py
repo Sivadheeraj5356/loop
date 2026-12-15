@@ -198,11 +198,24 @@ def make_harbor_seat(bridge: MCPBridge, *, agent: str, env: str, trial_dir: Path
     return runner
 
 
+def _exec_argv(cmd: str) -> list[str]:
+    """A literal file path (spaces and all) runs as-is, else shell-like words (never a shell)."""
+    if Path(cmd).is_file() or shutil.which(cmd):
+        return [cmd]
+    try:
+        argv = shlex.split(cmd)
+    except ValueError as exc:
+        raise ValueError(f"bad exec seat command {cmd!r}: {exc}") from None
+    if not argv:
+        raise ValueError("exec seat needs a command: exec:<path> [args...]")
+    return argv
+
+
 def make_seat(spec: str, bridge: MCPBridge, *, trial_dir: Path, free_text_contract: bool = False,
               unsafe_host_seats: bool = False) -> SeatRunner:
-    """A seat from its `-s` spec: `exec:<path>` or `harbor:<agent>[@<env>][=<model>]`."""
+    """A seat from its `-s` spec: `exec:<cmd> [args]` or `harbor:<agent>[@<env>][=<model>]`."""
     if spec.startswith("exec:"):
-        return make_exec_seat(bridge, [spec[5:]], trial_dir=trial_dir,
+        return make_exec_seat(bridge, _exec_argv(spec[5:]), trial_dir=trial_dir,
                               free_text_contract=free_text_contract,
                               unsafe_host_seats=unsafe_host_seats)
     head, _, model = spec.removeprefix("harbor:").partition("=")

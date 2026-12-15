@@ -475,7 +475,6 @@ async def _play_seat_spec(tmp_path: Path, spec: str) -> tuple[Any, Any]:
     return outcome, contract
 
 
-@pytest.mark.xfail(strict=True, reason="v0.2.1: exec:<cmd> argv splitting")
 async def test_exec_spec_splits_a_multi_arg_command(tmp_path: Path) -> None:
     cmd = shlex.join([sys.executable, str(FIXTURES / "mcp_bot.py"), "--amount", "41"])
     outcome, contract = await _play_seat_spec(tmp_path, f"exec:{cmd}")
@@ -492,7 +491,6 @@ async def test_exec_spec_keeps_an_unquoted_path_with_spaces_whole(tmp_path: Path
     assert contract.bids["seat_0"] == 9
 
 
-@pytest.mark.xfail(strict=True, reason="v0.2.1: exec:<cmd> argv splitting")
 @pytest.mark.parametrize("cmd,match", [("", "needs a command"), ("   ", "needs a command"),
                                        ('python3 "bot.py', "No closing quotation")])
 async def test_exec_spec_rejects_empty_and_malformed_commands(tmp_path: Path, cmd: str,
