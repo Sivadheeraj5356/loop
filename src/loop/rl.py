@@ -19,12 +19,12 @@ from typing import Any
 import httpx
 
 from loop.core import OBSERVE_SEC, ActionPort, ActionSpec, Event, InfraError, SeatRunner
-from loop.store import RESULT_FILE, read_jsonl
+from loop.store import RESULT_FILE, read_jsonl, retry_delay
 
 SYSTEM = ("You occupy one seat in a multi-agent contract run by a referee. "
           "Read the JSON events visible to your seat and output one valid action.")
 TURNS_FILE = "turns.jsonl"
-MAX_RETRIES, MAX_RETRY_AFTER_SEC, HTTP_TIMEOUT_SEC, MIN_TIMEOUT_SEC = 4, 60.0, 600.0, 0.1
+MAX_RETRIES, HTTP_TIMEOUT_SEC, MIN_TIMEOUT_SEC = 4, 600.0, 0.1
 TinkerFn = Callable[[list[int], dict[str, Any]], Awaitable[dict[str, Any]] | dict[str, Any]]
 PrevTurn = tuple[list[int], list[int]] | None
 
@@ -71,19 +71,6 @@ def _parse_vllm(resp: httpx.Response, ids: list[int]) -> dict[str, Any]:
                        "text": choice.get("text", "")}, wv or None)
 
 
-def _backoff_sec(exc: Exception, attempt: int) -> float | None:
-    resp = exc.response if isinstance(exc, httpx.HTTPStatusError) else None
-    code = resp.status_code if resp is not None else 0
-    if not isinstance(exc, httpx.TransportError) and code not in (408, 429) and code < 500:
-        return None
-    fallback = float(2**attempt)
-    try:
-        parsed = float(resp.headers["retry-after"]) if resp is not None else fallback
-    except (KeyError, ValueError):
-        parsed = fallback
-    return min(parsed if math.isfinite(parsed) and parsed >= 0 else fallback, MAX_RETRY_AFTER_SEC)
-
-
 async def _post_vllm(client: httpx.AsyncClient, url: str, headers: dict[str, str],
                      body: dict[str, Any], timeout_s: float | None,
                      on_sleep: Callable[[float], None] | None = None) -> httpx.Response:
@@ -96,7 +83,7 @@ async def _post_vllm(client: httpx.AsyncClient, url: str, headers: dict[str, str
             resp.raise_for_status()
             return resp
         except Exception as exc:
-            delay = _backoff_sec(exc, attempt)
+            delay = retry_delay(exc, attempt)
             if delay is None or (deadline is not None and time.monotonic() >= deadline):
                 raise  # an expired deadline makes every retry doomed
             if attempt >= MAX_RETRIES:

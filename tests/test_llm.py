@@ -395,7 +395,8 @@ async def test_exhausted_5xx_retries_raise_infra_error(
 
 
 def test_retry_after_is_honored_but_capped() -> None:
-    from loop.llm import MAX_RETRY_AFTER_SEC, _retry_delay
+    from loop.store import MAX_RETRY_AFTER_SEC
+    from loop.store import retry_delay as _retry_delay
 
     def error(status: int, retry_after: str | None) -> httpx.HTTPStatusError:
         headers = {} if retry_after is None else {"retry-after": retry_after}

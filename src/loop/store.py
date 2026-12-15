@@ -1,16 +1,14 @@
-"""On-disk state under `runs/<job_id>/`: `config.json`, `result.json`, `job.log` per job;
-append-only `events.jsonl`, sealing `result.json`, `seats/<seat_id>/` per trial; and the read
-side: resolving a run directory and viewing a trial through a lens.
-
-A trial directory without `result.json` is by definition unfinished: the seal is written
-last, via a temp file and `os.replace`, so a crash can never leave a half-written result.
-"""
+"""On-disk state under `runs/<job_id>/` (`config.json`, `result.json`, `job.log`; per trial
+`events.jsonl`, `seats/<id>/` and the `result.json` seal) and its lens-scoped read side. The
+seal is written last (temp file + `os.replace`): no `result.json` means unfinished."""
 
 from __future__ import annotations
 
 import contextlib
 import dataclasses
+import importlib.resources
 import json
+import math
 import os
 import re
 import shutil
@@ -27,6 +25,7 @@ EVENTS_FILE = "events.jsonl"
 RESULT_FILE = "result.json"
 STATE_FILE = "state.json"
 _STATE_KEYS = ("contract", "params", "seed", "env_state")
+MAX_RETRY_AFTER_SEC = 60.0  # a longer `Retry-After` is cut to this
 
 
 def _dumps(obj: Any, sort: bool = True) -> str:
@@ -107,6 +106,13 @@ def read_result(trial_dir: Path) -> Outcome | None:
         return None
     raw = json.loads(path.read_text(encoding="utf-8"))
     return Outcome(raw["status"], raw["fault"], raw["metrics"], raw["reason"])
+
+
+def bundled_text(packaged: str, in_repo: str) -> str:
+    """A file shipped in the wheel as `loop/<packaged>`, else from the source checkout."""
+    res = importlib.resources.files("loop").joinpath(packaged)
+    src = res if res.is_file() else Path(__file__).resolve().parents[2] / in_repo
+    return src.read_text(encoding="utf-8")
 
 
 def find_run(runs: Path, target: str) -> Path:
@@ -227,14 +233,28 @@ def log_line(job_dir: Path, text: str) -> None:
         log.write(f"{stamp} {scrub_tokens(' '.join(text.split()))}\n")
 
 
+def retry_delay(exc: Exception, attempt: int) -> float | None:
+    """Seconds to wait before retrying a model call: None unless it is a network error, 408/429
+    or 5xx; a sane `Retry-After` wins over 2**attempt, both capped at MAX_RETRY_AFTER_SEC."""
+    import httpx  # lazy: only model seats (llm, rl) retry over HTTP
+
+    resp = getattr(exc, "response", None)
+    status = getattr(exc, "status_code", None) or getattr(resp, "status_code", None) or 0
+    if not isinstance(exc, httpx.TransportError) and status not in (408, 429) and status < 500:
+        return None
+    backoff = float(2**attempt)
+    try:
+        asked = float(resp.headers["retry-after"])
+    except (AttributeError, KeyError, TypeError, ValueError):
+        asked = backoff
+    return min(asked if math.isfinite(asked) and asked >= 0 else backoff, MAX_RETRY_AFTER_SEC)
+
+
 async def run_with_retry(attempt: Callable[[Path], Awaitable[Outcome]], trial_dir: Path, *,
                          max_attempts: int = 2) -> Outcome:
-    """Run `attempt(trial_dir)`, rerunning from a wiped directory after infra failures.
-
-    Only `InfraError` or a `fault="infra"` outcome retries (each logged to `job.log`); any other
-    exception is a bug, returned as an `env` error. A directory that was non-empty beforehand is
-    not ours: never wiped, so a single attempt. The last attempt's directory is kept as evidence.
-    """
+    """Run `attempt(trial_dir)`; only `InfraError`/`fault="infra"` reruns it from a wiped dir
+    (logged to `job.log`), other exceptions are `env` errors. A dir non-empty beforehand is not
+    ours: one attempt, never wiped. The last attempt's directory stays as evidence."""
     max_attempts = max_attempts if not any(trial_dir.glob("*")) else 1  # never wipe what we lack
     for n in range(1, max_attempts + 1):
         try:

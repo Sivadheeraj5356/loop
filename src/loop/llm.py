@@ -1,10 +1,7 @@
-"""LLM seats for evals: native Anthropic, native OpenAI Responses, and a LiteLLM fallback.
-
-Each route keeps the provider's own message list and replays model output verbatim
-(thinking signatures, encrypted reasoning), appending only. Prompts carry no wall-clock
-time, deadline, token or trial id, and the tool catalog only ever grows, so the static
-prefix stays cacheable. Every model call is appended to `seats/<seat_id>/calls.jsonl`.
-"""
+"""LLM seats: native Anthropic, native OpenAI Responses, and a LiteLLM fallback. Each route
+replays model output verbatim (thinking signatures, encrypted reasoning), appending only; no
+clock, deadline, token or trial id reaches a prompt and the tool catalog only grows, so the
+prefix stays cacheable. Every model call is appended to `seats/<seat_id>/calls.jsonl`."""
 
 from __future__ import annotations
 
@@ -25,18 +22,16 @@ from urllib.parse import parse_qsl
 import httpx
 
 from loop.core import OBSERVE_SEC, ActionAck, ActionPort, ActionSpec, Event, InfraError, SeatRunner
+from loop.store import retry_delay
 
-SYSTEM = (
-    "You occupy one seat in a multi-agent contract run by a referee. Each user message "
-    "lists the new events visible to your seat as JSON lines, oldest first. You act only by "
-    "calling a tool, one action per message. If a call is rejected, read the error code, fix "
-    "the call and try again."
-)
+SYSTEM = ("You occupy one seat in a multi-agent contract run by a referee. Each user message "
+          "lists the new events visible to your seat as JSON lines, oldest first. You act only by "
+          "calling a tool, one action per message. If a call is rejected, read the error code, "
+          "fix the call and try again.")
 NUDGE = "You did not call a tool. Call exactly one tool now to take your action."
 ROUTES = ("anthropic", "openai", "litellm")
 MAX_TOKENS = 16000
 MAX_RETRIES = 4
-MAX_RETRY_AFTER_SEC = 60.0  # a longer `Retry-After` is cut to this
 HTTP_TIMEOUT_SEC = 600.0  # used when the environment sets no deadline
 MIN_TIMEOUT_SEC = 0.1
 EPHEMERAL = {"type": "ephemeral"}
@@ -69,14 +64,10 @@ def render_prompt(seat_id: str, events: Iterable[Event], specs: Iterable[ActionS
     return "\n".join(lines)
 
 
-# Each chat owns a provider-native history and exposes the same operations:
-#   offer(specs) grows the tool catalog; user(text) / result(call, text, is_error) append
-#   to the history; complete(timeout) sends it and returns (request, response, tool calls).
-
-
 class _Chat:
-    """What the routes share: a model, an append-only history and an append-only tool catalog
-    (in first-seen order) per seat."""
+    """A seat's model, append-only provider-native history and append-only tool catalog. Each
+    route offers: offer(specs), user(text), result(call, text, is_error), and complete(timeout)
+    -> (request, response, tool calls)."""
 
     def __init__(self, model: str, history: list[dict[str, Any]] | None = None) -> None:
         self.model, self.history = model, history or []
@@ -153,12 +144,9 @@ class _AnthropicChat(_Chat):
         last["content"][-1]["cache_control"] = EPHEMERAL
         budget = (self.thinking or {}).get("budget_tokens", 0)
         body: dict[str, Any] = {
-            "model": self.model,
-            "max_tokens": MAX_TOKENS + budget,
+            "model": self.model, "max_tokens": MAX_TOKENS + budget, "tools": list(self.tools),
             "system": [{"type": "text", "text": SYSTEM, "cache_control": EPHEMERAL}],
-            "tools": list(self.tools),
-            "messages": [*self.history[:-1], last],
-        }
+            "messages": [*self.history[:-1], last]}
         if self.thinking:  # tool_choice is never sent: forcing it is illegal with thinking
             body["thinking"] = self.thinking
         if self.effort:
@@ -191,14 +179,10 @@ class _OpenAIChat(_Chat):
 
     async def complete(self, timeout: float) -> tuple:
         body: dict[str, Any] = {
-            "model": self.model,
-            "instructions": SYSTEM,
-            "tools": list(self.tools),
+            "model": self.model, "instructions": SYSTEM, "tools": list(self.tools),
             "parallel_tool_calls": False,  # one action per decision
-            "input": list(self.history),
-            "store": False,
-            "include": ["reasoning.encrypted_content"],
-        }
+            "input": list(self.history), "store": False,
+            "include": ["reasoning.encrypted_content"]}
         if self.effort:
             body["reasoning"] = {"effort": self.effort}
         resp = await _post(self.client, "https://api.openai.com/v1/responses", self.headers,
@@ -243,9 +227,7 @@ class _LiteLLMChat(_Chat):
         litellm.modify_params = False  # a module setting, not an `acompletion` kwarg
         kwargs: dict[str, Any] = {
             "model": self.model, "messages": list(self.history), "tools": list(self.tools),
-            "timeout": timeout, "drop_params": False, "num_retries": 0,
-            **self.extra,
-        }
+            "timeout": timeout, "drop_params": False, "num_retries": 0, **self.extra}
         secret = {"api_key": self.api_key} if self.api_key else {}  # never logged
         resp = await litellm.acompletion(**kwargs, **secret)
         message = resp.choices[0].message.model_dump()
@@ -255,33 +237,16 @@ class _LiteLLMChat(_Chat):
         return kwargs, resp.model_dump(), calls
 
 
-def _retry_delay(exc: Exception, attempt: int) -> float | None:
-    """Seconds to wait before retrying `exc`; None unless it is a network error, 408/429 or 5xx."""
-    resp = getattr(exc, "response", None)
-    status = getattr(exc, "status_code", None) or getattr(resp, "status_code", None) or 0
-    if not isinstance(exc, httpx.TransportError) and status not in (408, 429) and status < 500:
-        return None
-    backoff = float(2**attempt)
-    try:
-        asked = float(resp.headers["retry-after"])
-    except (AttributeError, KeyError, TypeError, ValueError):
-        asked = backoff
-    return min(asked if asked >= 0 else backoff, MAX_RETRY_AFTER_SEC)
-
-
 async def _send(chat: Any, deadline: float | None) -> tuple[tuple, float | None]:
-    """One model call through the single retry loop shared by all three routes.
-
-    `deadline` is a `time.monotonic()` instant; time slept before a retry is added back to
-    it, so `Retry-After` is never charged to the seat. Running out of retries is the
-    harness's failure, not the agent's: it raises `InfraError` and the trial is rerun.
-    """
+    """One model call through the retry loop shared by all routes. Sleep before a retry is
+    added back to the monotonic `deadline` (never charged to the seat); running out of retries
+    is the harness's failure: `InfraError`, so the trial is rerun."""
     for attempt in itertools.count():  # leaves by return or raise
         left = HTTP_TIMEOUT_SEC if deadline is None else deadline - time.monotonic()
         try:
             return await chat.complete(max(left, MIN_TIMEOUT_SEC)), deadline
         except Exception as exc:
-            delay = _retry_delay(exc, attempt)
+            delay = retry_delay(exc, attempt)
             code = (getattr(exc, "status_code", None)
                     or getattr(getattr(exc, "response", None), "status_code", None))
             timed_out = isinstance(exc, httpx.TimeoutException) or code == 408
@@ -322,9 +287,6 @@ async def _decide(chat: Any, seat_id: str, port: ActionPort, token: str,
     return False
 
 
-QUERY_KEYS = ("thinking", "effort")
-
-
 def _split_query(model: str) -> tuple[str, dict[str, str]]:
     """`<route>/<name>?thinking=adaptive&effort=low` -> (`<route>/<name>`, the two options)."""
     model, mark, query = model.partition("?")
@@ -332,7 +294,7 @@ def _split_query(model: str) -> tuple[str, dict[str, str]]:
         return model, {}
     pairs = parse_qsl(query, keep_blank_values=True, separator="&")
     keys = [k for k, _ in pairs]
-    if (not pairs or len(set(keys)) != len(keys) or set(keys) - set(QUERY_KEYS)
+    if (not pairs or len(set(keys)) != len(keys) or set(keys) - {"thinking", "effort"}
             or not all(re.fullmatch(r"[a-z_]+", v) for _, v in pairs)):
         raise ValueError(f"bad seat options {query!r}; expected thinking=<word>&effort=<word>"
                          " (each at most once)")
@@ -343,13 +305,9 @@ def make_llm_seat(model: str, *, trial_dir: Path, transport: httpx.AsyncBaseTran
                   api_key: str | None = None, thinking: str | None = None,
                   thinking_budget: int | None = None, effort: str | None = None,
                   max_turns: int = 8) -> SeatRunner:
-    """Build a seat runner for `anthropic/<m>`, `openai/<m>` or `litellm/<m>`.
-
-    `thinking="adaptive"` (Claude 4.6+, optionally with `effort`) or the legacy
-    `thinking_budget` turn thinking on (as does `?thinking=adaptive&effort=low` on the model
-    string). `max_turns` bounds model calls per decision point;
-    a seat that exhausts it returns, which voids the trial if the seat still owes a move.
-    """
+    """A seat runner for `anthropic/<m>`, `openai/<m>` or `litellm/<m>`. `thinking="adaptive"`
+    (or `?thinking=adaptive&effort=low` on the model) or legacy `thinking_budget` turn thinking
+    on; `max_turns` bounds model calls per decision (out of turns voids an owed move)."""
     model, opts = _split_query(model)
     thinking, effort = opts.get("thinking", thinking), opts.get("effort", effort)
     route, _, name = model.partition("/")

@@ -269,19 +269,25 @@ def make_exec_seat(bridge: MCPBridge, argv: Sequence[str], *, trial_dir: Path,
                          "unsandboxed on this host; pass --unsafe-host-seats to allow it")
 
     async def runner(seat_id: str, port: ActionPort, _rng: random.Random) -> None:
-        bridge.register(seat_id, port)
-        url = bridge.local_url(seat_id)
-        env = {**os.environ, "LOOP_MCP_URL": url, "LOOP_SEAT_ID": seat_id}
-        try:
-            code = await _supervise(list(argv), _logger(trial_dir, seat_id, url), EXEC_STOP_SEC,
-                                    env)
-        finally:
-            bridge.revoke(seat_id)
-        if code:
-            raise RuntimeError(f"{argv[0]} exited with status {code} "
-                               f"(see seats/{seat_id}/stdout.log)")
+        await _run_local(bridge, seat_id, port, trial_dir, lambda url: (
+            list(argv), {**os.environ, "LOOP_MCP_URL": url, "LOOP_SEAT_ID": seat_id}, None))
 
     return runner
+
+
+async def _run_local(bridge: MCPBridge, seat_id: str, port: ActionPort, trial_dir: Path,
+                     launch: Callable[[str], tuple[list[str], dict[str, str], Path | None]]
+                     ) -> None:
+    """Serve `port` at a local capability URL, run `launch(url)` (argv, env, cwd), revoke."""
+    bridge.register(seat_id, port)
+    try:
+        url = bridge.local_url(seat_id)
+        cmd, env, cwd = launch(url)
+        code = await _supervise(cmd, _logger(trial_dir, seat_id, url), EXEC_STOP_SEC, env, cwd)
+    finally:
+        bridge.revoke(seat_id)
+    if code:
+        raise RuntimeError(f"{cmd[0]} exited with status {code} (see seats/{seat_id}/stdout.log)")
 
 
 CLAUDE_SETTINGS = '{"showThinkingSummaries": true}'
@@ -308,38 +314,25 @@ def build_claude_cmd(mcp_config: Path, *, model: str, seat_id: str,
 
 def make_claude_seat(bridge: MCPBridge, *, model: str, trial_dir: Path,
                      claude_bin: str = "claude") -> SeatRunner:
-    """Run `claude -p` on the claude.ai subscription as one seat, in an empty temp cwd.
-
-    `--tools ""` plus `--strict-mcp-config` leave it only the loop tools, so this seat needs no
-    `--unsafe-host-seats`. Its stream-json stdout goes to `seats/<id>/stdout.log`.
-    """
+    """Run `claude -p` on the claude.ai subscription as one seat, in an empty temp cwd; `--tools
+    ""` + `--strict-mcp-config` leave only loop tools (no `--unsafe-host-seats` needed)."""
     if not re.fullmatch(r"[A-Za-z0-9][\w.\[\]:/-]*", model):
         raise ValueError(f"bad claude-code model {model!r}; expected claude-code[:<model>]")
     if shutil.which(claude_bin) is None:
         raise ValueError(f"{claude_bin} is not an executable (try `loop doctor claude`)")
 
     async def runner(seat_id: str, port: ActionPort, _rng: random.Random) -> None:
-        bridge.register(seat_id, port)
-        work: Path | None = None
-        try:
-            work = Path(tempfile.mkdtemp(prefix="loop-claude-"))  # mode 0700
-            url = bridge.local_url(seat_id)
-            config = {"mcpServers": {"loop": {"type": "http", "url": url}}}
-            fd = os.open(work / "mcp.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(config, fh)
-            (work / "cwd").mkdir()
-            cmd = build_claude_cmd(work / "mcp.json", model=model, seat_id=seat_id,
-                                   claude_bin=claude_bin)
-            code = await _supervise(cmd, _logger(trial_dir, seat_id, url), EXEC_STOP_SEC,
-                                    claude_env(), work / "cwd")
-        finally:
-            bridge.revoke(seat_id)
-            if work is not None:
-                shutil.rmtree(work, ignore_errors=True)
-        if code:
-            raise RuntimeError(f"claude exited with status {code} "
-                               f"(see seats/{seat_id}/stdout.log)")
+        with tempfile.TemporaryDirectory(prefix="loop-claude-", ignore_cleanup_errors=True) as tmp:
+            work = Path(tmp)  # mode 0700
+
+            def launch(url: str) -> tuple[list[str], dict[str, str], Path]:
+                fd = os.open(work / "mcp.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    json.dump({"mcpServers": {"loop": {"type": "http", "url": url}}}, fh)
+                (work / "cwd").mkdir()
+                return (build_claude_cmd(work / "mcp.json", model=model, seat_id=seat_id,
+                                         claude_bin=claude_bin), claude_env(), work / "cwd")
+            await _run_local(bridge, seat_id, port, trial_dir, launch)
 
     return runner
 
@@ -402,11 +395,9 @@ async def _l1(harbor_bin: str, docker_bin: str) -> list[dict[str, Any]]:
 async def doctor_harbor(*, harbor_bin: str = "harbor", docker_bin: str = "docker",
                         l1: bool = True) -> dict[str, Any]:
     """L0 (Harbor CLI, flags, Docker) + optional live L1 oracle trial."""
-    checks = [
-        _probe("harbor_version", [harbor_bin, "--version"]),
-        _probe("flags", [harbor_bin, "trial", "start", "--help"], _FLAGS),
-        _probe("docker", [docker_bin, "version", "--format", "{{.Server.Version}}"]),
-    ]
+    checks = [_probe("harbor_version", [harbor_bin, "--version"]),
+              _probe("flags", [harbor_bin, "trial", "start", "--help"], _FLAGS),
+              _probe("docker", [docker_bin, "version", "--format", "{{.Server.Version}}"])]
     if l1:
         checks += (await _l1(harbor_bin, docker_bin) if all(c["ok"] for c in checks)
                    else [_check("l1_trial", False, "skipped: fix the checks above first")])

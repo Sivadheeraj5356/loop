@@ -25,11 +25,9 @@ _dumps = functools.partial(json.dumps, sort_keys=True, allow_nan=False, separato
 _SEAT_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
 _AUX_RE = re.compile(r"^\$aux:[a-z0-9][a-z0-9_-]{0,47}$")
 _RESERVED = frozenset({"trial.start", "trial.meta", "trial.end"})
-_CREDENTIAL_RE = re.compile(
-    r"(?:^|_)(?:(?:API)?KEY|TOKEN|SECRET|PASSWORD|CREDENTIALS?)(?:_|$)"
-    r"|^(?:OPENAI|ANTHROPIC|GEMINI|COHERE|MISTRAL|AZURE_STORAGE|LOOP_MCP)_"
-    r"|(?:^|_)(?:PAT|COOKIE)$|^(?:DATABASE_URL|SSH_AUTH_SOCK)$", re.IGNORECASE,
-)
+_CREDENTIAL_RE = re.compile(r"(?:^|_)(?:(?:API)?KEY|TOKEN|SECRET|PASSWORD|CREDENTIALS?)(?:_|$)"
+                            r"|^(?:OPENAI|ANTHROPIC|GEMINI|COHERE|MISTRAL|AZURE_STORAGE|LOOP_MCP)_"
+                            r"|(?:^|_)(?:PAT|COOKIE)$|^(?:DATABASE_URL|SSH_AUTH_SOCK)$", re.I)
 
 # Stdlib-only child bootstrap (zero `loop` imports): dups fd 1 & redirects stdout->stderr FIRST.
 _BOOTSTRAP = """

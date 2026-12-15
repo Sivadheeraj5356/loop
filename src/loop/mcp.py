@@ -1,9 +1,6 @@
-"""Capability-URL MCP bridge: one seat's `ActionPort` served as stateless Streamable HTTP.
-
-`POST /mcp/<token>` carries one JSON-RPC message and gets one JSON reply. The unguessable
-token in the URL is the only credential (some agent CLIs cannot send MCP HTTP headers), so no
-header is ever read and the URL must be scrubbed from anything kept: see `scrub_tokens`.
-"""
+"""Capability-URL MCP bridge: one seat's `ActionPort` as stateless Streamable HTTP. Each
+`POST /mcp/<token>` is one JSON-RPC message, one JSON reply. The unguessable URL token is the only
+credential (some agent CLIs cannot send headers), so it is scrubbed from anything kept."""
 
 from __future__ import annotations
 
@@ -32,13 +29,9 @@ AWAIT_TURN = {
     "name": "await_turn",
     "description": "Wait for news in the contract: returns the events you may see past `cursor`, "
                    "and a turn_id once you owe an action. Follow the returned hint.",
-    "inputSchema": {
-        "type": "object",
-        "properties": {"cursor": {"type": "integer", "minimum": 0, "default": 0,
-                                  "description": "The cursor of your last await_turn result."}},
-        "additionalProperties": False,
-    },
-}
+    "inputSchema": {"type": "object", "additionalProperties": False, "properties": {"cursor": {
+        "type": "integer", "minimum": 0, "default": 0,
+        "description": "The cursor of your last await_turn result."}}}}
 TURN_ID = {"type": "string", "description": "The turn_id of your latest 'ready' await_turn."}
 _METHODS = ("initialize", "notifications/initialized", "ping", "tools/list", "tools/call")
 

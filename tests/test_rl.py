@@ -323,7 +323,8 @@ async def test_generate_vllm_retries_infra_errors_and_never_retries_4xx(
     with pytest.raises(InfraError, match="503"):
         await rl.generate([1], {}, endpoint=VLLM_URL, transport=httpx.MockTransport(always_503))
     assert calls == rl.MAX_RETRIES + 1
-    assert all(d == rl.MAX_RETRY_AFTER_SEC for d in slept)
+    from loop.store import MAX_RETRY_AFTER_SEC  # shared with loop.llm
+    assert all(d == MAX_RETRY_AFTER_SEC for d in slept)
 
     slept.clear()
     net_calls = 0
