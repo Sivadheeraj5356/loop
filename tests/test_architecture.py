@@ -100,25 +100,35 @@ def test_rl_never_imports_llm_or_litellm() -> None:
                 sys.modules[k] = v
 
 
-def test_no_large_duplicate_blocks() -> None:
-    seen: dict[tuple[str, ...], tuple[str, int]] = {}
-    for path in _src_py_files():
-        raw_lines = path.read_text(encoding="utf-8").splitlines()
-        cleaned: list[tuple[int, str]] = []
-        for idx, line in enumerate(raw_lines, start=1):
-            stripped = line.strip()
-            if not stripped or stripped.startswith("#"):
-                continue
-            cleaned.append((idx, stripped))
+def _first_duplicate_block(sources: dict[str, str]) -> str | None:
+    """A >=8-line block repeated across modules, or twice (non-overlapping) within one."""
+    seen: dict[tuple[str, ...], tuple[str, int, int]] = {}  # block -> (file, line, index)
+    for name, text in sources.items():
+        cleaned = [(idx, line.strip()) for idx, line in enumerate(text.splitlines(), start=1)
+                   if line.strip() and not line.strip().startswith("#")]
         for i in range(0, len(cleaned) - DUPLICATE_WINDOW + 1):
             block = tuple(line for _, line in cleaned[i : i + DUPLICATE_WINDOW])
             if all(len(x) < 12 for x in block):
                 continue
-            loc = (path.name, cleaned[i][0])
-            if block in seen and seen[block][0] != loc[0]:
-                prev_file, prev_line = seen[block]
-                raise AssertionError(
-                    f"Duplicate {DUPLICATE_WINDOW}-line block: "
-                    f"{prev_file}:{prev_line} and {loc[0]}:{loc[1]}"
-                )
-            seen.setdefault(block, loc)
+            prev = seen.get(block)
+            if prev and (prev[0] != name or i >= prev[2] + DUPLICATE_WINDOW):
+                return (f"Duplicate {DUPLICATE_WINDOW}-line block: "
+                        f"{prev[0]}:{prev[1]} and {name}:{cleaned[i][0]}")
+            seen.setdefault(block, (name, cleaned[i][0], i))
+    return None
+
+
+def test_no_large_duplicate_blocks() -> None:
+    sources = {p.name: p.read_text(encoding="utf-8") for p in _src_py_files()}
+    assert len(sources) == len(FILE_LOC_CEILINGS)  # all 11 modules + __init__.py scanned
+    assert (dup := _first_duplicate_block(sources)) is None, dup
+
+
+def test_duplicate_gate_catches_same_file_repeats_but_not_overlapping_runs() -> None:
+    body = "".join(f"value_number_{k} = compute_something({k})\n" for k in range(8))
+    assert _first_duplicate_block({"a.py": body, "b.py": body}) is not None  # cross-file
+    hit = _first_duplicate_block({"a.py": body + "\n# gap\n" + body})  # same file, disjoint
+    assert hit is not None and "a.py:1 and a.py:" in hit
+    assert _first_duplicate_block({"a.py": "same_long_line_of_code()\n" * 20}) is not None
+    assert _first_duplicate_block({"a.py": "same_long_line_of_code()\n" * 15}) is None
+    assert _first_duplicate_block({"a.py": body, "b.py": body.replace("7)", "8)")}) is None
