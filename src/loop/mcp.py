@@ -22,12 +22,13 @@ from loop.core import ActionPort, ActionSpec, ObsBatch, scrub_tokens
 
 MAX_HOLD_SEC = 25.0  # under the ~30s tool-call timeouts of common agent CLIs and proxies
 PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")  # newest first
-INSTRUCTIONS = ("Call await_turn(cursor=0). When its status is 'ready', read the events and "
-                "call one action tool with the returned turn_id, then call await_turn again "
-                "with the returned cursor. Stop when the status is 'ended'.")
+INSTRUCTIONS = ("You occupy one seat in a multi-agent contract. Call await_turn(cursor=0). "
+                "When its status is 'ready', read the events and call one action tool with the "
+                "returned turn_id, then call await_turn again with the returned cursor. Stop "
+                "when the status is 'ended'.")
 AWAIT_TURN = {
     "name": "await_turn",
-    "description": "Wait for news in the game: returns the events you may see past `cursor`, "
+    "description": "Wait for news in the contract: returns the events you may see past `cursor`, "
                    "and a turn_id once you owe an action. Follow the returned hint.",
     "inputSchema": {
         "type": "object",

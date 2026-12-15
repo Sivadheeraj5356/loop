@@ -39,3 +39,4 @@ Runs `ruff check`, `lint-imports`, `vulture`, and `pytest` (including `tests/tes
 - Harbor `cli/trials.py` installs zero `SIGTERM` handlers: always tear down Harbor via `SIGINT` → wait → `SIGKILL` pgid → `docker compose down`.
 - Gemini CLI hard-fails on MCP HTTP headers: capability URL (`/mcp/<token>`) is the sole auth mechanism.
 - `SeatSpec.role` is strictly public structure (`buyer`/`seller`/`player`); secret factions (werewolf/villager) go via `ctx.rng()` + `vis=(seat_id,)`.
+- **Terminology:** Executable multi-agent games/mechanisms are always **contracts** (never "sims" or "simulations"); runs produce sealed **trials** across **seats** inspected through a **lens**.

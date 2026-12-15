@@ -21,7 +21,7 @@ import httpx
 from loop.core import OBSERVE_SEC, ActionPort, ActionSpec, Event, InfraError, SeatRunner
 from loop.store import RESULT_FILE, read_jsonl
 
-SYSTEM = ("You occupy one seat in a multi-agent environment run by a referee. "
+SYSTEM = ("You occupy one seat in a multi-agent contract run by a referee. "
           "Read the JSON events visible to your seat and output one valid action.")
 TURNS_FILE = "turns.jsonl"
 MAX_RETRIES, MAX_RETRY_AFTER_SEC, HTTP_TIMEOUT_SEC, MIN_TIMEOUT_SEC = 4, 60.0, 600.0, 0.1

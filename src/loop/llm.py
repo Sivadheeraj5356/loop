@@ -25,7 +25,7 @@ import httpx
 from loop.core import OBSERVE_SEC, ActionAck, ActionPort, ActionSpec, Event, InfraError, SeatRunner
 
 SYSTEM = (
-    "You occupy one seat in a multi-agent environment run by a referee. Each user message "
+    "You occupy one seat in a multi-agent contract run by a referee. Each user message "
     "lists the new events visible to your seat as JSON lines, oldest first. You act only by "
     "calling a tool, one action per message. If a call is rejected, read the error code, fix "
     "the call and try again."
