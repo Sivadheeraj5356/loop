@@ -282,8 +282,10 @@ def schema_error(value: Any, schema: dict[str, Any], path: str = "$",
         if not lo <= (len(value) if kind in _SIZE_BOUNDS else value) <= hi:
             return f"{path}: outside [{lo}, {hi}]"
     if kind == "array":
-        prefix = schema.get("prefixItems", ())
-        return _first(schema_error(v, prefix[i] if i < len(prefix) else schema.get("items", {}),
+        prefix, extra = schema.get("prefixItems", ()), schema.get("items", {})
+        if extra is False and len(value) > len(prefix):
+            return f"{path}: expected at most {len(prefix)} items"
+        return _first(schema_error(v, prefix[i] if i < len(prefix) else extra,
                                    f"{path}[{i}]", root) for i, v in enumerate(value))
     if kind == "object":
         return _object_error(value, schema, path, root)
@@ -331,9 +333,11 @@ def random_payload(schema: dict[str, Any], rng: random.Random,
     if kind == "string":
         return "".join(rng.choice(string.ascii_lowercase) for _ in range(n))
     if kind == "array":  # with no `items` any element would do: emit as few as allowed
-        prefix = schema.get("prefixItems", ())
-        n = max(n, len(prefix)) if "items" in schema or prefix else lo
-        return [random_payload(prefix[i] if i < len(prefix) else schema.get("items", {}), rng, root)
+        prefix, extra = schema.get("prefixItems", ()), schema.get("items", {})
+        cap = min(len(prefix), math.floor(hi)) if extra is False else math.floor(hi)
+        has_elems = bool(prefix) or ("items" in schema and extra is not False)
+        n = min(max(n, len(prefix)) if has_elems else math.ceil(lo), cap)
+        return [random_payload(prefix[i] if i < len(prefix) else extra, rng, root)
                 for i in range(int(n))]
     return n
 
@@ -644,8 +648,8 @@ async def _referee(port: MediatedPort, tasks: dict[str, asyncio.Future],
             if verdict is not None:
                 return verdict
             watched = [t for t in (waiter, *tasks.values()) if t is not None and not t.done()]
-            quiet = not await _any_news(port, watched, deadline - loop.time())
-            if quiet or loop.time() >= deadline:  # constant event traffic must not stop the clock
+            rem = deadline - loop.time()
+            if rem <= 0 or not await _any_news(port, watched, rem):
                 if waiter is not None:
                     return Outcome("void", "timeout",
                                    reason=f"no outcome within {trial_timeout_sec:.3g}s")

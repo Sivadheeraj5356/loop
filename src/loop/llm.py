@@ -280,8 +280,9 @@ async def _send(chat: Any, deadline: float | None) -> tuple[tuple, float | None]
             return await chat.complete(max(left, MIN_TIMEOUT_SEC)), deadline
         except Exception as exc:
             delay = _retry_delay(exc, attempt)
-            timed_out = (isinstance(exc, httpx.TimeoutException)
-                         or getattr(exc, "status_code", None) == 408)
+            code = (getattr(exc, "status_code", None)
+                    or getattr(getattr(exc, "response", None), "status_code", None))
+            timed_out = isinstance(exc, httpx.TimeoutException) or code == 408
             if delay is None or (timed_out and deadline is not None
                                  and time.monotonic() >= deadline):
                 raise  # an expired deadline makes every retry doomed

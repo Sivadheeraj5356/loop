@@ -520,8 +520,8 @@ def test_event_writer_truncates_a_torn_write_so_the_next_line_stays_parseable(
         real = w._file
 
         class Torn:  # writes half of the line, then the disk fills up
-            def tell(self) -> int:
-                return real.tell()
+            def seek(self, offset: int, whence: int = 0) -> int:
+                return real.seek(offset, whence)
 
             def write(self, data: Any) -> int:
                 real.write(bytes(data[:5]))

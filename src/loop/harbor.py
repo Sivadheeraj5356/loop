@@ -130,10 +130,13 @@ async def _supervise(cmd: list[str], log: Callable[[str], None], stop_wait_sec: 
         finally:  # the kill is synchronous, so even a second cancellation cannot skip it
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(proc.pid, signal.SIGKILL)  # pgid == pid: it leads its own session
-            await asyncio.wait([pump], timeout=1.0)  # EOF, unless an escaped child holds the pipe
-            pump.cancel()
-            if (transport := getattr(proc, "_transport", None)) is not None:
-                transport.close()  # an escaped grandchild holding stdio must not block `wait`
+            try:
+                await asyncio.wait([pump], timeout=1.0)
+            finally:
+                pump.cancel()
+                if (transport := getattr(proc, "_transport", None)) is not None:
+                    transport.close()  # an escaped grandchild holding stdio must not block `wait`
+        await asyncio.gather(pump, return_exceptions=True)
         with contextlib.suppress(TimeoutError):
             async with asyncio.timeout(1.0):
                 await proc.wait()

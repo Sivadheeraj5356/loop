@@ -902,16 +902,28 @@ async def test_generate_rejects_empty_prompts_and_negative_completion_ids() -> N
         await generate([1], {}, endpoint=VLLM_URL, transport=transport)
 
 
-async def test_generate_normalizes_none_and_bool_logprobs_to_zero() -> None:
+async def test_generate_rejects_none_or_bool_response_logprobs_and_normalizes_request() -> None:
     from loop.rl import generate
 
-    def handler(_r: httpx.Request) -> httpx.Response:
-        body = _vllm_reply("ab", [5, 6]).json()
-        body["choices"][0]["logprobs"]["token_logprobs"] = [None, True]
-        return httpx.Response(200, json=body)
+    for bad in ([None, -0.1], [-0.1, True]):
+        def bad_handler(_r: httpx.Request, b: list[Any] = bad) -> httpx.Response:
+            body = _vllm_reply("ab", [5, 6]).json()
+            body["choices"][0]["logprobs"]["token_logprobs"] = b
+            return httpx.Response(200, json=body)
 
-    out = await generate([1], {}, endpoint=VLLM_URL, transport=httpx.MockTransport(handler))
-    assert out["logprobs"] == [0.0, 0.0]
+        with pytest.raises(ValueError):
+            await generate([1], {}, endpoint=VLLM_URL, transport=httpx.MockTransport(bad_handler))
+
+    seen: list[Any] = []
+
+    def ok_handler(req: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(req.content)["logprobs"])
+        return _vllm_reply("a", [5], [-0.2])
+
+    for req_lp in (None, False, True):
+        await generate([1], {"logprobs": req_lp}, endpoint=VLLM_URL,
+                       transport=httpx.MockTransport(ok_handler))
+    assert seen == [0, 0, 0] and all(type(x) is int for x in seen)
 
 
 async def test_generate_checks_echoed_prompt_token_ids() -> None:

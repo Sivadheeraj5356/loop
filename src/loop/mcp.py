@@ -75,18 +75,36 @@ class _Seat:
     tools: tuple[dict[str, Any], ...]
 
 
+def _deref_branch(node: Any, root: dict[str, Any]) -> Any:
+    if isinstance(node, dict) and isinstance(ref := node.get("$ref"), str) and ref.startswith("#/"):
+        target: Any = root
+        for part in ref[2:].split("/"):
+            if not isinstance(target, dict) or part not in target:
+                return node
+            target = target[part]
+        if isinstance(target, dict):
+            return {**copy.deepcopy(target), **{k: v for k, v in node.items() if k != "$ref"}}
+    return node
+
+
 def _tool(spec: ActionSpec) -> dict[str, Any]:
     """An action as an MCP tool: a copy of its schema plus the required `turn_id`."""
     schema = copy.deepcopy(spec.json_schema)
     if spec.name == AWAIT_TURN["name"]:
         raise ValueError(f"action {spec.name!r} collides with the reserved await_turn")
-    branches = [b for key in ("anyOf", "oneOf") for b in schema.get(key) or ()]
+    branches: list[Any] = []
+    for key in ("anyOf", "oneOf"):
+        if isinstance(schema.get(key), list):
+            schema[key] = [_deref_branch(b, schema) for b in schema[key]]
+            branches.extend(schema[key])
     for node in branches or [schema]:  # a union carries turn_id in every object branch
         if not isinstance(node, dict) or "turn_id" in node.get("properties", {}):
             raise ValueError(f"action {spec.name!r} collides with the reserved turn_id")
         node.setdefault("properties", {})["turn_id"] = TURN_ID
         node.setdefault("type", "object")
         node["required"] = [*node.get("required", ()), "turn_id"]
+    if branches and schema.get("additionalProperties") is False:
+        schema.setdefault("properties", {})["turn_id"] = TURN_ID
     schema.setdefault("type", "object")
     return {"name": spec.name, "description": spec.description, "inputSchema": schema}
 

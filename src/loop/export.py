@@ -10,6 +10,7 @@ from __future__ import annotations
 import html
 import json
 import os
+import tempfile
 from pathlib import Path
 from string import Template
 from typing import Any
@@ -292,9 +293,13 @@ def write_out(text: str, output: Path | None, *sealed: Path) -> None:
             p.exists() and s.exists() and os.path.samefile(p, s)
             for p in (here, *here.parents, *real.parents)) for s in sealed):
         raise ValueError(f"refusing to write {output} inside sealed runs directory")
-    tmp = output.with_name(f".{output.name}.{os.getpid()}.tmp")  # never truncate a shared inode
+    tmp: Path | None = None
     try:
-        tmp.write_text(text + "\n", encoding="utf-8")
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=output.parent,
+                                         prefix=f".{output.name}.", delete=False) as fh:
+            tmp = Path(fh.name)
+            fh.write(text + "\n")
         os.replace(tmp, output)
     finally:
-        tmp.unlink(missing_ok=True)
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)

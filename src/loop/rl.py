@@ -67,10 +67,7 @@ def _parse_vllm(resp: httpx.Response, ids: list[int]) -> dict[str, Any]:
     if echoed is not None and echoed != ids:
         raise ValueError("vLLM prompt_token_ids differ from the prompt sent (re-tokenized?)")
     wv = resp.headers.get("x-weight-version") or data.get("weight_version") or data.get("model")
-    raw_lps = lp["token_logprobs"]
-    lps = ([0 if x is None or isinstance(x, bool) else x for x in raw_lps]
-           if isinstance(raw_lps, list) else raw_lps)
-    return _normalize({"completion_ids": choice.get("token_ids"), "logprobs": lps,
+    return _normalize({"completion_ids": choice.get("token_ids"), "logprobs": lp["token_logprobs"],
                        "text": choice.get("text", "")}, wv or None)
 
 
@@ -131,7 +128,7 @@ async def generate(prompt_ids: Sequence[int], sampling: dict[str, Any] | None = 
         f"{base}/completions" if base.endswith("/v1") else f"{base}/v1/completions")
     lp = params.get("logprobs", 0)
     body = {**params, "model": model or params.get("model", ""), "prompt": ids,
-            "logprobs": 0 if lp in (None, False) else lp, "return_token_ids": True}
+            "logprobs": 0 if lp is None or isinstance(lp, bool) else lp, "return_token_ids": True}
     headers = {"authorization": f"Bearer {api_key}"} if api_key else {}
     if client is not None:
         return _parse_vllm(await _post_vllm(client, url, headers, body, timeout_s, on_sleep), ids)

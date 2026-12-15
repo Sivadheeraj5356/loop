@@ -41,7 +41,7 @@ class EventWriter:
 
     def append(self, event: Event) -> None:
         data = memoryview((_dumps(event.to_dict()) + "\n").encode())  # serialize first
-        pos = self._file.tell()
+        pos = self._file.seek(0, os.SEEK_END)
         try:
             while data:  # a raw write may be partial
                 data = data[self._file.write(data):]
