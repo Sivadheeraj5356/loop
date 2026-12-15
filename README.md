@@ -107,7 +107,7 @@ Cloud workers receive only allowlisted model-provider API keys/endpoints (`ANTHR
 
 ## Status
 
-`v0.2.6` implements the complete 11-module `loop` core runtime (`SPEC-LOOP-CORE` v8.0) with offline HTML Replay Studio (`viewer.html`), readable human/AI terminal output + cross-trial summaries, built-in `claude-code:<model>` subscription seats, `--set k=v` overrides, `TickKit.phase_actions()`, per-seat `stdout.log`, and `?thinking=&effort=` LLM options.
+`v0.2.7` implements the complete 11-module `loop` core runtime (`SPEC-LOOP-CORE` v8.0) with a redesigned offline HTML Replay Studio (`viewer.html`: executive strip, `Timeline | Metrics | Agent` tabs, burst folding, shape-aware book/matrix cards, paired agent turns), Rich TTY terminal output + `stdout.log` agent digests + action tallies, built-in `claude-code:<model>` subscription seats, `--set k=v` overrides, `TickKit.phase_actions()`, and three classic starter contracts (`figgie`, `mafia`, `pandemic`).
 
 ## License
 
