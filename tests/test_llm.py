@@ -1,23 +1,25 @@
-"""S1 red tests for `loop.llm` — recorded responses only, zero real network.
+"""S1 tests for `loop.llm` — recorded responses only, zero real network.
 
-API: `make_llm_seat(model, *, trial_dir, transport=None, api_key=None, thinking_budget=None,
-max_turns=8) -> async runner(seat_id, port, ctx)`. Routes by prefix: `anthropic/<m>` -> POST
-`https://api.anthropic.com/v1/messages`; `openai/<m>` -> POST `https://api.openai.com/v1/responses`
-(both via `httpx.AsyncClient(transport=transport)`); `litellm/<m>` -> `litellm.acompletion(**kw)`
-looked up at call time. Runner loop: `obs = await port.observe(seat, cursor)`; stop on `obs.done`;
-tools come from sync `port.action_specs(seat)`; each tool call -> `port.act(seat,
-obs.action_token, name, args)`; the ack goes back as the tool result (rejected -> error result
-carrying `ack.code`) until an accepted ack, then observe again. `render_prompt(obs, specs) -> str`
-excludes `ts`, `deadline_s`, `action_token`, `trial_id` and is key-order independent.
-Every model call appends `{"request": <native body>, "response": <native body>, ...}` to
-`<trial_dir>/seats/<seat_id>/calls.jsonl`; API keys never hit disk. LiteLLM: per-call
-`timeout=` = remaining `ObsBatch.deadline_s` budget, with `Retry-After` sleeps excluded from it.
+API: `make_llm_seat(model, *, trial_dir, transport=None, api_key=None, thinking=None,
+thinking_budget=None, effort=None, max_turns=8) -> async runner(seat_id, port, rng)`. Routes by
+prefix: `anthropic/<m>` -> POST `https://api.anthropic.com/v1/messages`; `openai/<m>` -> POST
+`https://api.openai.com/v1/responses` (both via `httpx.AsyncClient(transport=transport)`);
+`litellm/<m>` -> `litellm.acompletion(**kw)` looked up at call time. Runner loop: long-poll
+`port.observe(seat, cursor, timeout_s)`; return on `status == "ended"`; on a token, tools come
+from `port.action_specs(seat)` (one append-only catalog per seat); each tool call ->
+`port.act(seat, token, name, args)`; the ack goes back as the tool result until an accepted
+ack. `render_prompt(seat_id, events, specs) -> str` excludes `ts`, `deadline_s`, `action_token`,
+`trial_id`. Every model call appends `{"request", "response"}` to
+`<trial_dir>/seats/<seat_id>/calls.jsonl`; API keys never hit disk. Exhausted 429/5xx/network
+retries raise `loop.core.InfraError`; `Retry-After` sleeps are excluded from the deadline.
 """
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
+import random
 import socket
 import time
 from pathlib import Path
@@ -63,25 +65,26 @@ def _events(ts_start: str = TS_START, ts_deal: str = TS_DEAL, flip: bool = False
 
 
 class FakePort:
-    """One decision point: bids > 100 are rejected (token not burned), then the seat is done."""
+    """One decision point: bids > 100 are rejected (token not burned), then the trial ends."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, deadline_s: float | None = DEADLINE, split: bool = False) -> None:
         self.acts: list[tuple] = []
-        self.done = False
+        self.deadline_s, self.split, self.done = deadline_s, split, False
 
-    def action_specs(self, seat_id: str) -> list[Any]:
+    def action_specs(self, seat_id: str) -> tuple:
         from loop.core import ActionSpec
 
-        return [ActionSpec("bid", "Submit one sealed bid.", BID_SCHEMA)]
+        return (ActionSpec("bid", "Submit one sealed bid.", BID_SCHEMA),)
 
-    async def observe(self, seat_id: str, cursor: int) -> Any:
+    async def observe(self, seat_id: str, cursor: int, timeout_s: float = 0.0) -> Any:
         from loop.core import ObsBatch
 
-        if self.done:
-            return ObsBatch(seat_id, (), cursor, done=True)
         events = _events()
-        return ObsBatch(seat_id, events[cursor:], len(events), action_token=TOKEN,
-                        deadline_s=DEADLINE)
+        if self.done:
+            return ObsBatch("ended", cursor, None, ())
+        if self.split and cursor == 0:  # news first, the decision only on the next poll
+            return ObsBatch("waiting", 1, None, events[:1], self.deadline_s)
+        return ObsBatch("ready", len(events), TOKEN, events[cursor:], self.deadline_s)
 
     async def act(self, seat_id: str, action_id: str, name: str, payload: dict) -> Any:
         from loop.core import ActionAck
@@ -93,14 +96,9 @@ class FakePort:
         return ActionAck("accepted")
 
 
-def _ctx() -> Any:
-    from loop.core import EnvContext, SeatSpec, Trial
-
-    seats = (SeatSpec("seat_0", "bidder"), SeatSpec("seat_1", "bidder"))
-    return EnvContext(Trial(TRIAL_ID, 42, seats))
-
-
-async def _drive(model: str, responses: list[dict], trial_dir: Path, **kw: Any) -> tuple:
+async def _drive(model: str, responses: list[Any], trial_dir: Path, port: Any = None,
+                 **kw: Any) -> tuple:
+    """Run one seat against recorded responses (a dict is a 200 body, an int an error status)."""
     from loop.llm import make_llm_seat
 
     sent: list[dict] = []
@@ -109,12 +107,15 @@ async def _drive(model: str, responses: list[dict], trial_dir: Path, **kw: Any) 
     def handler(request: httpx.Request) -> httpx.Response:
         reqs.append(request)
         sent.append(json.loads(request.content))
-        return httpx.Response(200, json=copy.deepcopy(responses[len(sent) - 1]))
+        reply = responses[min(len(sent), len(responses)) - 1]
+        if isinstance(reply, int):
+            return httpx.Response(reply, headers={"retry-after": "0"}, json={"error": "x"})
+        return httpx.Response(200, json=copy.deepcopy(reply))
 
-    port = FakePort()
+    port = port or FakePort()
     seat = make_llm_seat(model, trial_dir=trial_dir, transport=httpx.MockTransport(handler),
                          api_key=API_KEY, **kw)
-    await seat("seat_0", port, _ctx())
+    await seat("seat_0", port, random.Random(0))
     return sent, reqs, port
 
 
@@ -275,19 +276,10 @@ async def test_litellm_fallback_params_and_retry_after_outside_deadline(
         return litellm.ModelResponse(**copy.deepcopy(ok))
 
     monkeypatch.setattr(litellm, "acompletion", fake_acompletion)
-    port = FakePort()
     deadline = 1.5
-    port_observe = port.observe
-
-    async def observe(seat_id: str, cursor: int) -> Any:
-        import dataclasses
-
-        obs = await port_observe(seat_id, cursor)
-        return obs if obs.done else dataclasses.replace(obs, deadline_s=deadline)
-
-    port.observe = observe  # type: ignore[method-assign]
-    await make_llm_seat("litellm/gemini/gemini-2.5-pro", trial_dir=tmp_path)("seat_0", port,
-                                                                              _ctx())
+    port = FakePort(deadline_s=deadline)
+    seat = make_llm_seat("litellm/gemini/gemini-2.5-pro", trial_dir=tmp_path)
+    await seat("seat_0", port, random.Random(0))
     assert len(calls) == 2
     for _, kw in calls:
         assert kw["model"] == "gemini/gemini-2.5-pro"
@@ -300,18 +292,156 @@ async def test_litellm_fallback_params_and_retry_after_outside_deadline(
 
 
 def test_render_prompt_is_prefix_cache_stable() -> None:
-    from loop.core import ActionSpec, ObsBatch
+    from loop.core import ActionSpec
     from loop.llm import render_prompt
 
     specs = [ActionSpec("bid", "Submit one sealed bid.", BID_SCHEMA)]
-    a = render_prompt(ObsBatch("seat_0", _events(), 2, action_token=TOKEN, deadline_s=DEADLINE),
-                      specs)
-    b = render_prompt(
-        ObsBatch("seat_0", _events("2030-01-01T00:00:00Z", "2030-01-01T00:00:09Z", flip=True), 2,
-                 action_token="tok-other", deadline_s=3.0),
-        specs,
-    )
-    assert a == b, "ts / deadline / token / dict-order must not perturb the prompt"
+    a = render_prompt("seat_0", _events(), specs)
+    b = render_prompt("seat_0", _events("2030-01-01T00:00:00Z", "2030-01-01T00:00:09Z",
+                                        flip=True), specs)
+    assert a == b, "ts / dict-order must not perturb the prompt"
     for leak in (TS_START, TS_DEAL, str(DEADLINE), TOKEN):
         assert leak not in a
     assert "SECRET_VAL_S0" in a and "78" in a and "bid" in a
+
+
+# ------------------------------------------------------ adversarial-review fixes
+
+
+async def test_anthropic_adaptive_thinking_with_effort_and_no_tool_choice(tmp_path: Path) -> None:
+    sent, _, port = await _drive("anthropic/claude-opus-5-5", ANTHROPIC, tmp_path,
+                                 thinking="adaptive", effort="high")
+    assert port.acts[-1] == ("seat_0", TOKEN, "bid", {"amount": 65})
+    for body in sent:
+        assert body["thinking"] == {"type": "adaptive"}, "no budget_tokens on Claude 5.x"
+        assert body["output_config"] == {"effort": "high"}
+        assert "tool_choice" not in body and body["max_tokens"] == 16000
+    plain, _, _ = await _drive("anthropic/claude-opus-5-5", ANTHROPIC, tmp_path / "plain")
+    assert all("thinking" not in b and "output_config" not in b and "tool_choice" not in b
+               for b in plain)
+    legacy, _, _ = await _drive("anthropic/claude-haiku-4-5", ANTHROPIC, tmp_path / "legacy",
+                                thinking_budget=2048)
+    assert legacy[0]["thinking"] == {"type": "enabled", "budget_tokens": 2048}
+    assert legacy[0]["max_tokens"] > 2048 and "tool_choice" not in legacy[0]
+
+
+@pytest.mark.parametrize(
+    "kw", [{"thinking": "adaptive", "thinking_budget": 1024}, {"thinking": "enabled"}]
+)
+def test_thinking_modes_are_exclusive_and_validated(tmp_path: Path, kw: dict) -> None:
+    from loop.llm import make_llm_seat
+
+    with pytest.raises(ValueError):
+        make_llm_seat("anthropic/claude-opus-5-5", trial_dir=tmp_path, **kw)
+    with pytest.raises(ValueError):
+        make_llm_seat("openai/gpt-5", trial_dir=tmp_path, thinking="adaptive")
+
+
+async def test_openai_disables_parallel_tool_calls_and_maps_effort(tmp_path: Path) -> None:
+    sent, _, _ = await _drive("openai/gpt-5", OPENAI, tmp_path, effort="low")
+    assert all(b["parallel_tool_calls"] is False and b["reasoning"] == {"effort": "low"}
+               for b in sent)
+
+
+@pytest.mark.parametrize(("model", "recorded"), [("anthropic/claude-opus-5-5", ANTHROPIC),
+                                                  ("openai/gpt-5", OPENAI)])
+async def test_one_static_tool_catalog_per_seat(tmp_path: Path, model: str, recorded: list) -> None:
+    sent, _, _ = await _drive(model, recorded, tmp_path)
+    assert len(sent) == 2 and len(sent[0]["tools"]) == 1
+    assert json.dumps(sent[0]["tools"]) == json.dumps(sent[1]["tools"]), "byte-stable prefix"
+
+
+async def test_events_seen_before_the_decision_still_reach_the_prompt(tmp_path: Path) -> None:
+    sent, _, _ = await _drive("anthropic/claude-opus-5-5", ANTHROPIC[1:], tmp_path,
+                              port=FakePort(split=True))
+    prompt = json.dumps(sent[0]["messages"])
+    assert "trial.start" in prompt and "SECRET_VAL_S0" in prompt, "a waiting batch was dropped"
+
+
+async def test_exhausted_5xx_retries_raise_infra_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from loop import llm
+    from loop.core import InfraError
+
+    with pytest.raises(InfraError, match="503"):
+        await _drive("anthropic/claude-opus-5-5", [503], tmp_path)
+    port = FakePort()
+    sent, _, _ = await _drive("openai/gpt-5", [500, 529, OPENAI[1]], tmp_path / "ok", port=port)
+    assert len(sent) == 3 and port.acts, "5xx must be retried before giving up"
+    with pytest.raises(httpx.HTTPStatusError):  # a 4xx is not infra and is never retried
+        await _drive("anthropic/claude-opus-5-5", [400], tmp_path / "bad")
+
+    calls: list[httpx.Request] = []
+    slept: list[float] = []
+    real_sleep = asyncio.sleep
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        raise httpx.ConnectError("connection refused", request=request)
+
+    async def fast_sleep(seconds: float) -> None:
+        slept.append(seconds)
+        await real_sleep(0)
+
+    monkeypatch.setattr(llm.asyncio, "sleep", fast_sleep)
+    seat = llm.make_llm_seat("openai/gpt-5", trial_dir=tmp_path / "net", api_key=API_KEY,
+                             transport=httpx.MockTransport(refuse))
+    with pytest.raises(InfraError, match="ConnectError"):
+        await seat("seat_0", FakePort(), random.Random(0))
+    assert len(calls) == llm.MAX_RETRIES + 1 and slept == [1.0, 2.0, 4.0, 8.0]
+
+
+def test_retry_after_is_honored_but_capped() -> None:
+    from loop.llm import MAX_RETRY_AFTER_SEC, _retry_delay
+
+    def error(status: int, retry_after: str | None) -> httpx.HTTPStatusError:
+        headers = {} if retry_after is None else {"retry-after": retry_after}
+        resp = httpx.Response(status, headers=headers,
+                              request=httpx.Request("POST", "https://example.invalid"))
+        return httpx.HTTPStatusError("x", request=resp.request, response=resp)
+
+    assert _retry_delay(error(429, "0.6"), 0) == 0.6
+    assert _retry_delay(error(429, "86400"), 0) == MAX_RETRY_AFTER_SEC
+    assert _retry_delay(error(503, None), 2) == 4.0
+    assert _retry_delay(error(503, None), 30) == MAX_RETRY_AFTER_SEC
+    for junk in ("-5", "nan", "Wed, 21 Oct 2026 07:28:00 GMT"):
+        assert _retry_delay(error(429, junk), 1) == 2.0
+    assert _retry_delay(error(401, "1"), 0) is None and _retry_delay(ValueError("x"), 0) is None
+
+
+async def test_seat_out_of_turns_returns_and_the_kernel_voids_the_trial(tmp_path: Path) -> None:
+    import importlib.util
+
+    from loop.core import Trial, run_trial
+    from loop.llm import make_llm_seat
+
+    example = Path(__file__).resolve().parents[1] / "examples" / "sealed_bid.py"
+    spec = importlib.util.spec_from_file_location("sealed_bid_for_llm", example)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    sent: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json=_anthropic("msg", [_tool_use(f"toolu_{len(sent)}", 999)]))
+
+    async def bids_then_waits(seat_id: str, port: Any, rng: Any) -> None:
+        cursor = 0
+        while True:
+            obs = await port.observe(seat_id, cursor, 5.0)
+            cursor = obs.cursor
+            if obs.status == "ended":
+                return
+            if obs.action_token:
+                await port.act(seat_id, obs.action_token, "bid", {"amount": 1})
+
+    llm_seat = make_llm_seat("anthropic/claude-opus-5-5", trial_dir=tmp_path, api_key=API_KEY,
+                             transport=httpx.MockTransport(handler), max_turns=3)
+    trial = Trial("t", "sealed_bid", {}, 1, "", (("seat_0", "llm"), ("seat_1", "py")))
+    out = await asyncio.wait_for(
+        run_trial(module.SealedBidEnv(), trial, {"seat_0": llm_seat, "seat_1": bids_then_waits},
+                  trial_timeout_sec=60.0), timeout=10)
+    assert len(sent) == 3, "max_turns bounds model calls per decision"
+    assert (out.status, out.fault) == ("void", "agent") and "seat_0" in out.reason

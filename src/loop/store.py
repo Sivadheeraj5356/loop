@@ -1,4 +1,5 @@
-"""On-disk trial state: append-only `events.jsonl`, atomically sealed `result.json`, retry log.
+"""On-disk state under `runs/<job_id>/`: `config.json`, `result.json` and `job.log` per job;
+append-only `events.jsonl`, sealing `result.json` and `seats/<seat_id>/` per trial.
 
 A trial directory without `result.json` is by definition unfinished: the seal is written
 last, via a temp file and `os.replace`, so a crash can never leave a half-written result.
@@ -6,6 +7,7 @@ last, via a temp file and `os.replace`, so a crash can never leave a half-writte
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import json
 import os
@@ -29,7 +31,7 @@ class EventWriter:
     """Append events one flushed line at a time; a rejected event writes zero bytes."""
 
     def __init__(self, path: Path) -> None:
-        self._file = open(path, "a", encoding="utf-8")  # noqa: SIM115 - closed by close()
+        self._file = open(path, "a", encoding="utf-8")
 
     def append(self, event: Event) -> None:
         line = _dumps(event.to_dict()) + "\n"  # serialize fully before touching the file
@@ -61,23 +63,52 @@ def read_events(path: Path) -> list[Event]:
         raise ValueError(f"{path}: line is not a loop event ({exc})") from exc
 
 
-def write_result(trial_dir: Path, outcome: Outcome) -> None:
-    """Seal the trial. Always the last write into `trial_dir`."""
-    text = _dumps(dataclasses.asdict(outcome))
-    tmp = trial_dir / f"{RESULT_FILE}.tmp"
+def write_json(path: Path, obj: Any) -> None:
+    """Write `obj` atomically: temp file in the same directory, fsync, `os.replace`."""
+    text = _dumps(obj)  # serialize fully before touching the disk
+    tmp = path.with_name(f"{path.name}.tmp")
     try:
         with open(tmp, "w", encoding="utf-8") as f:
             f.write(text)
             f.flush()
             os.fsync(f.fileno())
-        os.replace(tmp, trial_dir / RESULT_FILE)
+        os.replace(tmp, path)
     finally:
         tmp.unlink(missing_ok=True)
+    with contextlib.suppress(OSError):  # make the rename durable where directories can fsync
+        fd = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def write_result(trial_dir: Path, outcome: Outcome,
+                 provenance: dict[str, Any] | None = None) -> None:
+    """Seal the trial: its outcome, where it came from and the files it left behind.
+
+    Always the last write into `trial_dir`, and only once nothing else is writing there.
+    """
+    artifacts = sorted(p.relative_to(trial_dir).as_posix() for p in trial_dir.rglob("*")
+                       if p.is_file() and not p.name.startswith(RESULT_FILE))
+    write_json(trial_dir / RESULT_FILE, {**dataclasses.asdict(outcome), "artifacts": artifacts,
+                                         "provenance": provenance or {}})
 
 
 def read_result(trial_dir: Path) -> Outcome | None:
     path = trial_dir / RESULT_FILE
-    return Outcome(**json.loads(path.read_text(encoding="utf-8"))) if path.exists() else None
+    if not path.exists():
+        return None
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    return Outcome(raw["status"], raw["fault"], raw["metrics"], raw["reason"])
+
+
+def log_line(job_dir: Path, text: str) -> None:
+    """Append one timestamped line to the job's `job.log`."""
+    job_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(UTC).isoformat(timespec="seconds")
+    with open(job_dir / "job.log", "a", encoding="utf-8") as log:
+        log.write(f"{stamp} {' '.join(text.split())}\n")
 
 
 async def run_with_retry(attempt: Callable[[Path], Awaitable[Outcome]], trial_dir: Path, *,
@@ -91,14 +122,11 @@ async def run_with_retry(attempt: Callable[[Path], Awaitable[Outcome]], trial_di
         try:
             outcome = await attempt(trial_dir)
         except Exception as exc:
-            outcome = Outcome("error", "infra", f"{type(exc).__name__}: {exc}")
+            outcome = Outcome("error", "infra", reason=f"{type(exc).__name__}: {exc}")
         if outcome.fault != "infra":
             return outcome
-        stamp = datetime.now(UTC).isoformat(timespec="seconds")
-        reason = " ".join(outcome.reason.split())
-        trial_dir.parent.mkdir(parents=True, exist_ok=True)
-        with open(trial_dir.parent / "job.log", "a", encoding="utf-8") as log:
-            log.write(f"{stamp} {trial_dir.name} attempt {n}/{max_attempts} infra: {reason}\n")
+        log_line(trial_dir.parent,
+                 f"{trial_dir.name} attempt {n}/{max_attempts} infra: {outcome.reason}")
         if n < max_attempts:
             shutil.rmtree(trial_dir, ignore_errors=True)
     return outcome

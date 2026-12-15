@@ -33,8 +33,8 @@ class SealedBidEnv:
         self.bids: dict[str, int] = {}
         self.all_bids_in = asyncio.Event()
 
-    def seats(self) -> list[SeatSpec]:
-        return [SeatSpec(seat_id, "bidder") for seat_id in SEATS]
+    def seats(self, params: dict) -> tuple[SeatSpec, ...]:
+        return tuple(SeatSpec(seat_id, "bidder") for seat_id in SEATS)
 
     async def start(self, ctx: EnvContext) -> None:
         for seat_id in SEATS:
@@ -44,12 +44,10 @@ class SealedBidEnv:
                     "canary": f"canary-{rng.getrandbits(64):016x}"}
             ctx.emit("private.valuation", deal, vis=(seat_id,), seat=seat_id)
 
-    def action_specs(self, seat_id: str) -> list[ActionSpec]:
-        return [] if seat_id in self.bids else [BID]
+    def action_specs(self, seat_id: str) -> tuple[ActionSpec, ...]:
+        return () if seat_id in self.bids else (BID,)  # one decision per seat
 
     async def act(self, seat_id: str, action_id: str, name: str, payload: dict) -> ActionAck:
-        if seat_id in self.bids:
-            return ActionAck("rejected", "already_bid")
         self.bids[seat_id] = payload["amount"]
         if len(self.bids) == len(SEATS):
             self.all_bids_in.set()
@@ -66,7 +64,7 @@ class SealedBidEnv:
             ctx.emit("metric", {"name": "surplus", "seat": seat_id, "value": surplus},
                      vis=(seat_id,), seat=seat_id)
         ctx.emit("metric", {"name": "winner", "value": winner})
-        return Outcome("completed", reason="normal", metrics={"winner": winner, "price": price})
+        return Outcome("completed", None, {"winner": winner, "price": price}, "normal")
 
     async def close(self, ctx: EnvContext) -> None:
-        return None
+        """Nothing to release."""

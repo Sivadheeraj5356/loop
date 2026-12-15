@@ -1,15 +1,16 @@
-"""S1 red tests for `loop.store` — the exact contract the S1 author implements against.
+"""S1 tests for `loop.store` — the on-disk contract under `runs/<job_id>/`.
 
-API: `EventWriter(path)` context manager (`__enter__/__exit__`, `.append(event)`, `.close()`):
-opens in append mode, writes one `json.dumps(e.to_dict(), sort_keys=True, allow_nan=False,
-separators=(",", ":")) + "\\n"` line per event and flushes per line; NaN/Inf -> `ValueError`
-and zero bytes written. `read_events(path) -> list[Event]` drops a torn final line without
-"\\n" (kill -9 mid-write) but raises `ValueError` on a corrupt complete line.
-`write_result(trial_dir, outcome)` seals `<trial_dir>/result.json` via temp file in the same
-dir + `os.replace` LAST; `read_result(trial_dir) -> Outcome | None`.
+API: `EventWriter(path)` context manager (`.append(event)`, `.close()`): append mode, one
+`json.dumps(e.to_dict(), sort_keys=True, allow_nan=False, separators=(",", ":")) + "\\n"` line
+per event, flushed per line; NaN/Inf -> `ValueError` and zero bytes written.
+`read_events(path) -> list[Event]` drops a torn final line but raises on a corrupt complete one.
+`write_json(path, obj)`: temp file in the same dir + fsync + `os.replace` + best-effort dir fsync
+(job `config.json` / `result.json`). `write_result(trial_dir, outcome, provenance=None)` seals
+`<trial_dir>/result.json` LAST as Outcome + `provenance` + `artifacts` (relative file refs);
+`read_result(trial_dir) -> Outcome | None`. `log_line(job_dir, text)` appends to `job.log`.
 `async run_with_retry(attempt, trial_dir, *, max_attempts=2) -> Outcome`: an attempt that
-raises or returns `fault="infra"` is logged as one line to `<trial_dir>.parent/job.log`,
-`shutil.rmtree(trial_dir)` wipes it, then a clean rerun; non-infra outcomes never retry.
+raises or returns `fault="infra"` is logged to `<job_dir>/job.log`, the trial dir is wiped,
+then a clean rerun; non-infra outcomes never retry.
 """
 
 from __future__ import annotations
@@ -147,8 +148,10 @@ def test_write_result_seals_via_os_replace_last(tmp_path: Path, monkeypatch) -> 
     assert read_result(trial_dir) == out
     raw = (trial_dir / "result.json").read_text()
     assert json.loads(raw) == {
+        "artifacts": [],
         "fault": None,
         "metrics": {"price": 65, "winner": "seat_0"},
+        "provenance": {},
         "reason": "",
         "status": "completed",
     }
@@ -176,6 +179,56 @@ def test_write_result_rejects_nan_metrics_and_writes_nothing(tmp_path: Path) -> 
     with pytest.raises(ValueError):
         write_result(tmp_path, Outcome("completed", metrics={"score": float("nan")}))
     assert not (tmp_path / "result.json").exists()
+
+
+def test_write_result_records_provenance_and_artifact_refs(tmp_path: Path) -> None:
+    from loop.core import Outcome
+    from loop.store import read_result, write_result
+
+    (tmp_path / "seats" / "seat_0").mkdir(parents=True)
+    (tmp_path / "seats" / "seat_1").mkdir(parents=True)
+    (tmp_path / "events.jsonl").write_text("{}\n")
+    (tmp_path / "seats" / "seat_0" / "calls.jsonl").write_text("{}\n")
+    out = Outcome("error", "agent", reason="seat_0 runner: boom")
+    provenance = {"loop_version": "0.2.0.dev0", "trial": {"seed": 42, "trial_id": "trial-000"}}
+    write_result(tmp_path, out, provenance)
+    raw = json.loads((tmp_path / "result.json").read_text())
+    assert raw["artifacts"] == ["events.jsonl", "seats/seat_0/calls.jsonl"]
+    assert raw["provenance"] == provenance
+    assert read_result(tmp_path) == out, "extra keys must not break reading the Outcome"
+    write_result(tmp_path, out, provenance)  # resealing never lists the seal itself
+    assert json.loads((tmp_path / "result.json").read_text())["artifacts"] == raw["artifacts"]
+
+
+def test_write_json_is_atomic_and_fsyncs_file_then_parent_dir(tmp_path: Path, monkeypatch) -> None:
+    import stat
+
+    from loop.store import write_json
+
+    synced: list[bool] = []
+    real_fsync = os.fsync
+
+    def spy(fd: int) -> None:
+        synced.append(stat.S_ISDIR(os.fstat(fd).st_mode))
+        real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", spy)
+    write_json(tmp_path / "config.json", {"b": 1, "a": [1, 2]})
+    assert synced == [False, True], "fsync the temp file, replace, then fsync the directory"
+    assert (tmp_path / "config.json").read_text() == '{"a":[1,2],"b":1}'
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["config.json"]
+
+    def no_dir_fsync(fd: int) -> None:  # e.g. a filesystem that cannot fsync directories
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            raise OSError("EINVAL")
+        real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", no_dir_fsync)
+    write_json(tmp_path / "result.json", {"ok": True})  # best-effort: must not raise
+    assert json.loads((tmp_path / "result.json").read_text()) == {"ok": True}
+    with pytest.raises(ValueError):
+        write_json(tmp_path / "bad.json", {"x": float("inf")})
+    assert not (tmp_path / "bad.json").exists() and not (tmp_path / "bad.json.tmp").exists()
 
 
 def test_kill_9_before_seal_leaves_events_but_zero_result_json(tmp_path: Path) -> None:
@@ -283,3 +336,63 @@ async def test_run_with_retry_never_retries_non_infra(
     assert n == 1 and (out.status, out.fault) == (status, fault)
     assert (trial_dir / "events.jsonl").exists(), "non-infra outcome must keep its evidence"
     assert not (tmp_path / "job.log").exists() or (tmp_path / "job.log").read_text() == ""
+
+
+async def test_infra_error_in_a_seat_is_retried_from_a_wiped_trial_dir(tmp_path: Path) -> None:
+    """End to end: seat raises InfraError -> run_trial says error/infra -> the trial is rerun."""
+    import asyncio
+
+    from loop.core import ActionAck, ActionSpec, InfraError, Outcome, SeatSpec, Trial, run_trial
+    from loop.store import EventWriter, read_events, run_with_retry
+
+    class OneMove:
+        def __init__(self) -> None:
+            self.moved = asyncio.Event()
+
+        def seats(self, params: dict) -> tuple:
+            return (SeatSpec("seat_0", "player"),)
+
+        async def start(self, ctx: Any) -> None:
+            ctx.emit("deal", {"n": 1})
+
+        def action_specs(self, seat_id: str) -> tuple:
+            schema = {"type": "object", "properties": {}, "additionalProperties": False}
+            return () if self.moved.is_set() else (ActionSpec("go", "Move.", schema),)
+
+        async def act(self, seat_id: str, action_id: str, name: str, payload: dict) -> Any:
+            self.moved.set()
+            return ActionAck("accepted")
+
+        async def wait(self, ctx: Any) -> Any:
+            await self.moved.wait()
+            return Outcome("completed")
+
+        async def close(self, ctx: Any) -> None:
+            return None
+
+    attempts: list[int] = []
+
+    async def flaky_seat(seat_id: str, port: Any, rng: Any) -> None:
+        obs = await port.observe(seat_id, 0, 5.0)
+        while not obs.action_token:
+            obs = await port.observe(seat_id, obs.cursor, 5.0)
+        (Path(trial_dir) / "seats" / seat_id / "calls.jsonl").write_text("{}\n")
+        if len(attempts) == 1:
+            raise InfraError("provider returned 529 five times")
+        await port.act(seat_id, obs.action_token, "go", {})
+
+    trial_dir = tmp_path / "job" / "trial-000"
+    trial = Trial("trial-000", "one_move", {}, 7, "main", (("seat_0", "py:flaky"),))
+
+    async def attempt(d: Path) -> Any:
+        attempts.append(len(attempts) + 1)
+        (d / "seats" / "seat_0").mkdir(parents=True)  # fails unless the last attempt was wiped
+        with EventWriter(d / "events.jsonl") as writer:
+            return await run_trial(OneMove(), trial, {"seat_0": flaky_seat}, writer.append)
+
+    out = await run_with_retry(attempt, trial_dir, max_attempts=3)
+    assert attempts == [1, 2] and out.status == "completed"
+    log = (tmp_path / "job" / "job.log").read_text().splitlines()
+    assert len(log) == 1 and "infra" in log[0] and "529" in log[0] and "trial-000" in log[0]
+    kinds = [e.kind for e in read_events(trial_dir / "events.jsonl")]
+    assert kinds.count("trial.start") == 1 and kinds[-1] == "trial.end", "one clean attempt on disk"

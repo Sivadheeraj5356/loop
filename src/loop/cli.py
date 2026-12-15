@@ -1,12 +1,16 @@
-"""`loop` command line: run contracts into `./jobs/<job>/<trial>/` and inspect them by lens."""
+"""`loop` command line: run contracts into `./runs/<job_id>/<trial_id>/`, inspect them by lens."""
 
 from __future__ import annotations
 
 import asyncio
 import dataclasses
+import importlib
 import importlib.util
 import json
+import os
 import re
+import sys
+from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any
@@ -14,19 +18,21 @@ from typing import Annotated, Any
 import typer
 
 from loop import __version__
-from loop.core import Event, Outcome, SeatRunner, SeatSpec, Trial, random_seat, redact, run_trial
+from loop.core import Event, Outcome, SeatRunner, Trial, random_seat, redact, run_trial
 from loop.store import (
     EVENTS_FILE,
     EventWriter,
+    log_line,
     read_events,
     read_jsonl,
     read_result,
     run_with_retry,
+    write_json,
     write_result,
 )
 
-JOBS = Path("jobs")
-LIMITS = {"trial_timeout_sec": float, "max_turns": int}
+RUNS = Path("runs")
+LIMITS = {"trial_timeout_sec": float, "connect_timeout_sec": float, "max_turns": int}
 ENV_METHODS = ("seats", "start", "action_specs", "act", "wait", "close")
 
 app = typer.Typer(add_completion=False, no_args_is_help=True,
@@ -46,10 +52,10 @@ def _version(show: bool) -> None:
 
 @app.callback()
 def _root(
-    version: Annotated[bool, typer.Option("--version", "-V", callback=_version, is_eager=True,
-                                          help="Show the version and exit.")] = False,
+    _version: Annotated[bool, typer.Option("--version", "-V", callback=_version, is_eager=True,
+                                           help="Show the version and exit.")] = False,
 ) -> None:
-    del version  # handled eagerly by the callback
+    """Options handled eagerly by their callbacks."""
 
 
 # ------------------------------------------------------------------- loop run
@@ -57,9 +63,9 @@ def _root(
 
 def _load_env_class(path: Path) -> type:
     """Import a contract file and return the one Environment class it defines."""
-    spec = importlib.util.spec_from_file_location(f"loop_contract_{path.stem}", path)
-    if spec is None or spec.loader is None or not path.is_file():
+    if not path.is_file():
         raise _fail(f"cannot load contract file {path}")
+    spec = importlib.util.spec_from_file_location(f"loop_contract_{path.stem}", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     found = [obj for obj in vars(module).values()
@@ -70,17 +76,18 @@ def _load_env_class(path: Path) -> type:
     return found[0]
 
 
-def _assign_policies(seats: list[SeatSpec], specs: list[str]) -> tuple[SeatSpec, ...]:
-    """Expand `-s [N@]policy` flags, in order, onto the contract's seats."""
-    policies: list[str] = []
-    for spec in specs:
-        match = re.fullmatch(r"(?:(\d+)@)?(.+)", spec)
-        if match is None:
-            raise _fail(f"bad seat spec {spec!r}; expected [N@]policy")
-        policies += [match.group(2)] * int(match.group(1) or 1)
-    if len(policies) != len(seats):
-        raise _fail(f"contract has {len(seats)} seats but -s assigns {len(policies)}")
-    return tuple(dataclasses.replace(s, policy=p) for s, p in zip(seats, policies, strict=True))
+def _bind_seats(seat_ids: list[str], flags: list[str]) -> tuple[tuple[str, str], ...]:
+    """Expand `-s [N@]AGENT` flags, in order, onto the contract's seats as `Trial.seats`."""
+    agents: list[str] = []
+    for flag in flags:
+        count, agent = re.fullmatch(r"(?:(\d+)[@=])?(.*)", flag).groups()
+        if not agent:
+            raise _fail(f"bad seat flag {flag!r}; expected [N@]AGENT")
+        agent = "py:" + agent[3:] if agent.startswith("py=") else agent  # 1@py=pkg.mod:fn
+        agents += [agent] * int(count or 1)
+    if len(agents) != len(seat_ids):
+        raise _fail(f"contract has {len(seat_ids)} seats but -s assigns {len(agents)}")
+    return tuple(zip(seat_ids, agents, strict=True))
 
 
 def _parse_limits(pairs: list[str]) -> dict[str, Any]:
@@ -93,25 +100,32 @@ def _parse_limits(pairs: list[str]) -> dict[str, Any]:
     return limits
 
 
-def _runner(policy: str, trial_dir: Path, limits: dict[str, Any]) -> SeatRunner:
-    if policy == "policy:random":
+def _runner(agent: str, trial_dir: Path, limits: dict[str, Any]) -> SeatRunner:
+    """Resolve a seat binding: `policy:random`, `py:<module>:<attr>` or an LLM model."""
+    if agent == "policy:random":
         return random_seat
-    from loop.llm import make_llm_seat  # lazy: pulls in httpx (and litellm on use)
-
     try:
-        return make_llm_seat(policy, trial_dir=trial_dir, max_turns=limits.get("max_turns", 8))
-    except ValueError as exc:
-        raise _fail(f"unknown seat policy {policy!r}: {exc}") from exc
+        if agent.startswith("py:"):
+            module, _, attr = agent[3:].partition(":")
+            if os.getcwd() not in sys.path:
+                sys.path.insert(0, os.getcwd())  # like `python -m`: local seat modules import
+            return getattr(importlib.import_module(module), attr)
+        from loop.llm import make_llm_seat  # lazy: pulls in httpx (and litellm on use)
+
+        return make_llm_seat(agent, trial_dir=trial_dir, max_turns=limits.get("max_turns", 8))
+    except (ImportError, AttributeError, ValueError) as exc:
+        raise _fail(f"unknown seat agent {agent!r}: {exc}") from exc
 
 
 async def _run_one(env_cls: type, trial: Trial, trial_dir: Path, limits: dict[str, Any],
                    quiet: bool) -> Outcome:
     """Run one trial (with infra retry) and seal its directory."""
+    clocks = {k: v for k, v in limits.items() if k != "max_turns"}
 
     async def attempt(directory: Path) -> Outcome:
-        for seat in trial.seats:
-            (directory / "seats" / seat.seat_id).mkdir(parents=True)
-        runners = {s.seat_id: _runner(s.policy, directory, limits) for s in trial.seats}
+        for seat_id, _ in trial.seats:
+            (directory / "seats" / seat_id).mkdir(parents=True)
+        runners = {s: _runner(agent, directory, limits) for s, agent in trial.seats}
         with EventWriter(directory / EVENTS_FILE) as writer:
 
             def sink(event: Event) -> None:
@@ -120,11 +134,12 @@ async def _run_one(env_cls: type, trial: Trial, trial_dir: Path, limits: dict[st
                     data = json.dumps(event.data, sort_keys=True)
                     typer.echo(f"[{trial.trial_id}] {event.kind} {data}")
 
-            return await run_trial(env_cls(), trial, runners, sink, trial_dir=directory)
+            return await run_trial(env_cls(), trial, runners, sink, **clocks)
 
     outcome = await run_with_retry(attempt, trial_dir)
     trial_dir.mkdir(parents=True, exist_ok=True)
-    write_result(trial_dir, outcome)
+    write_result(trial_dir, outcome, {"loop_version": __version__,
+                                      "trial": dataclasses.asdict(trial)})
     return outcome
 
 
@@ -142,38 +157,50 @@ async def _run_job(env_cls: type, trials: list[Trial], job_dir: Path, limits: di
 @app.command()
 def run(
     path: Annotated[Path, typer.Argument(help="Contract file defining one Environment class.")],
-    seat: Annotated[list[str], typer.Option("--seat", "-s", help="[N@]policy, in seat order: "
-                    "policy:random | anthropic/<m> | openai/<m> | litellm/<m>.")],
+    seat: Annotated[list[str], typer.Option("--seat", "-s", help="[N@]AGENT, in seat order: "
+                    "policy:random | py=<module>:<fn> | anthropic/<m> | openai/<m> | litellm/<m>."
+                    )],
     n: Annotated[int, typer.Option("-n", min=1, help="Number of trials.")] = 1,
     n_concurrent: Annotated[int, typer.Option(min=1, help="Trials run at once.")] = 1,
     seed: Annotated[int, typer.Option(help="Base seed; trial i uses seed+i.")] = 0,
     limit: Annotated[list[str] | None, typer.Option(
-        help="k=v; keys: trial_timeout_sec, max_turns.")] = None,
+        help="k=v; keys: trial_timeout_sec, connect_timeout_sec, max_turns.")] = None,
     quiet: Annotated[bool, typer.Option("--quiet", help="No live event stream.")] = False,
     plan_only: Annotated[bool, typer.Option("--plan-only", help="Print the plan; run nothing."
                                             )] = False,
 ) -> None:
-    """Run a contract and write one sealed trial directory per trial."""
+    """Run a contract into `./runs/<job_id>/`, one sealed trial directory per trial."""
     env_cls = _load_env_class(path)
     limits = _parse_limits(limit or [])
-    seats = _assign_policies(list(env_cls().seats()), seat)
-    timeout = {k: limits[k] for k in ("trial_timeout_sec",) if k in limits}
-    trials = [Trial(f"trial-{i:03d}", seed + i, seats, **timeout) for i in range(n)]
-    name = getattr(env_cls, "name", env_cls.__name__)
-    job_dir = JOBS / f"{datetime.now(UTC):%Y%m%d-%H%M%S-%f}-{name}"
+    name, params = getattr(env_cls, "name", env_cls.__name__), {}
+    try:
+        seats = _bind_seats([s.seat_id for s in env_cls().seats(params)], seat)
+    except ValueError as exc:  # e.g. a seat_id that is not a safe path component
+        raise _fail(str(exc)) from exc
+    trials = [Trial(f"trial-{i:03d}", name, params, seed + i, "main", seats) for i in range(n)]
+    job_dir = RUNS / f"{datetime.now(UTC):%Y%m%d-%H%M%S-%f}-{name}"
+    config = {"job_id": job_dir.name, "loop_version": __version__, "limits": limits,
+              "contract": {"name": name, "path": str(path)}, "n_concurrent": n_concurrent,
+              "trials": [dataclasses.asdict(t) for t in trials]}
     if plan_only:
-        plan = {"job": job_dir.name, "trials": [t.trial_id for t in trials],
-                "seeds": [t.seed for t in trials], "limits": limits,
-                "seats": {s.seat_id: s.policy for s in seats}}
-        typer.echo(json.dumps(plan, indent=2))
+        typer.echo(json.dumps(config, indent=2))
         return
-    for seat_spec in seats:  # fail on an unknown policy before any trial starts
-        _runner(seat_spec.policy, job_dir, limits)
+    for agent in {agent for _, agent in seats}:  # fail on a bad binding before any trial starts
+        _runner(agent, job_dir, limits)
+    job_dir.mkdir(parents=True)
+    write_json(job_dir / "config.json", config)
+    log_line(job_dir, f"job start: {n} trial(s) of {name}")
     outcomes = asyncio.run(_run_job(env_cls, trials, job_dir, limits, n_concurrent, quiet))
+    log_line(job_dir, f"job end: {dict(Counter(o.status for o in outcomes))}")
+    write_json(job_dir / "result.json", {
+        "job_id": job_dir.name, "counts": dict(Counter(o.status for o in outcomes)),
+        "trials": {t.trial_id: {"status": o.status, "fault": o.fault}
+                   for t, o in zip(trials, outcomes, strict=True)}})
     if not quiet:
         for trial, outcome in zip(trials, outcomes, strict=True):
             fault = f" fault={outcome.fault}" if outcome.fault else ""
-            typer.echo(f"{trial.trial_id}: {outcome.status}{fault} {outcome.reason}".rstrip())
+            reason = outcome.public()["reason"]  # raw error text stays in result.json
+            typer.echo(f"{trial.trial_id}: {outcome.status}{fault} {reason}".rstrip())
         typer.echo(f"Next: loop inspect {job_dir.name} --lens public")
     if any(o.status == "error" for o in outcomes):
         raise typer.Exit(1)
@@ -182,20 +209,21 @@ def run(
 # --------------------------------------------------------------- loop inspect
 
 
-def _job_dir(job: str) -> Path:
-    if job == "latest":
-        names = sorted(p.name for p in JOBS.iterdir() if p.is_dir()) if JOBS.is_dir() else []
-        if not names:
-            raise _fail(f"no jobs under ./{JOBS}")
-        job = names[-1]  # job names start with a UTC timestamp, so the last is the latest
-    found = next((p for p in (JOBS / job, Path(job)) if p.is_dir()), None)
+def _trial_dirs(target: str) -> tuple[str, list[Path]]:
+    """Resolve a job name, job directory, trial directory or `latest` to (job, trial dirs)."""
+    if target == "latest":  # job ids start with a UTC timestamp, so the last is the latest
+        target = max((p.name for p in RUNS.glob("*") if p.is_dir()), default="")
+    found = next((p for p in (RUNS / target, Path(target)) if target and p.is_dir()), None)
     if found is None:
-        raise _fail(f"no such job: {job}")
-    return found
+        raise _fail(f"no such job or trial under ./{RUNS}: {target or 'latest'}")
+    if (found / EVENTS_FILE).exists():
+        return found.resolve().parent.name, [found]
+    return found.resolve().name, sorted(p.parent for p in found.glob(f"*/{EVENTS_FILE}"))
 
 
 def _trial_view(trial_dir: Path, lens: str) -> dict[str, Any]:
-    """One trial as seen through `lens`. Seat call logs appear only to that seat or kernel."""
+    """One trial as seen through `lens`. Seat call logs appear only to that seat or kernel,
+    and only the kernel lens sees the unprojected outcome."""
     events = read_events(trial_dir / EVENTS_FILE)
     if lens != "kernel":
         events = redact(events, lens)
@@ -203,25 +231,26 @@ def _trial_view(trial_dir: Path, lens: str) -> dict[str, Any]:
     calls = {p.parent.name: read_jsonl(p) for p in seat_dirs
              if lens in ("kernel", f"seat:{p.parent.name}")}
     result = read_result(trial_dir)
-    return {"trial_id": trial_dir.name, "result": result and dataclasses.asdict(result),
+    if result is not None:
+        result = dataclasses.asdict(result) if lens == "kernel" else result.public()
+    return {"trial_id": trial_dir.name, "result": result,
             "events": [e.to_dict() for e in events], "calls": calls}
 
 
 @app.command()
 def inspect(
-    job: Annotated[str, typer.Argument(help="Job name, job directory, or 'latest'.")],
+    target: Annotated[str, typer.Argument(help="Job id, job or trial directory, or 'latest'.")],
     lens: Annotated[str, typer.Option(help="public | seat:<id> | kernel")] = "public",
     as_json: Annotated[bool, typer.Option("--json", help="Print one JSON object.")] = False,
 ) -> None:
-    """Show a job's trials through a visibility lens."""
-    job_dir = _job_dir(job)
-    trial_dirs = sorted(p.parent for p in job_dir.glob(f"*/{EVENTS_FILE}"))
+    """Show a job's trials (or one trial) through a visibility lens."""
+    job, trial_dirs = _trial_dirs(target)
     try:
         trials = [_trial_view(d, lens) for d in trial_dirs]
     except ValueError as exc:
         raise _fail(str(exc)) from exc
     if as_json:
-        typer.echo(json.dumps({"job": job_dir.name, "lens": lens, "trials": trials}))
+        typer.echo(json.dumps({"job": job, "lens": lens, "trials": trials}))
         return
     for trial in trials:
         result = trial["result"] or {"status": "unsealed"}
