@@ -81,3 +81,9 @@ name = "core must not import cli"
 type = "forbidden"
 source_modules = ["loop.core"]
 forbidden_modules = ["loop.cli"]
+
+[[tool.importlinter.contracts]]
+name = "rl must never import llm or litellm"
+type = "forbidden"
+source_modules = ["loop.rl"]
+forbidden_modules = ["loop.llm", "litellm"]
