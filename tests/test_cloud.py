@@ -594,7 +594,6 @@ _WITHHELD = ("STRIPE_API_KEY", "GITHUB_API_KEY", "DAYTONA_API_KEY", "MODAL_TOKEN
              "AWS_SECRET_ACCESS_KEY", "LOOP_AWS_BUCKET", "LOOP_WORKER_PIP", "FOO_API_KEY")
 
 
-@pytest.mark.xfail(strict=True, reason="v0.2.1: explicit provider allowlist")
 def test_worker_env_forwards_only_model_provider_keys(monkeypatch: pytest.MonkeyPatch) -> None:
     for key in _FORWARDED + _WITHHELD:
         monkeypatch.setenv(key, f"v-{key}")
@@ -603,7 +602,6 @@ def test_worker_env_forwards_only_model_provider_keys(monkeypatch: pytest.Monkey
     assert not set(_WITHHELD) & set(wenv)
 
 
-@pytest.mark.xfail(strict=True, reason="v0.2.1: LOOP_WORKER_ENV explicit opt-in")
 def test_worker_env_opt_in_via_loop_worker_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("CUSTOM_KEY", "c")
     monkeypatch.setenv("MY_CUSTOM_API_KEY", "m")

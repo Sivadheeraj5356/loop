@@ -29,7 +29,10 @@ REMOTE_ROOT = "/tmp/loop"  # each worker is its own sandbox, so fixed paths neve
 REMOTE_BUNDLE, REMOTE_TRIAL_TGZ = "/tmp/loop-bundle.tgz", "/tmp/loop-trial.tgz"
 WORKER_TIMEOUT_SEC, POLL_SEC, _DONE = 3600, 5.0, ("SUCCEEDED", "FAILED")  # POLL_SEC: AWS Batch
 _TRIAL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")  # one safe path component
-
+_WORKER_ENV = re.compile(  # model-provider keys/endpoints + LOOP_*; never DAYTONA_/AWS_/STRIPE_...
+    r"LOOP_(?!AWS_|WORKER_)\w+|GOOGLE_API_KEY|HF_TOKEN|(ANTHROPIC|OPENAI|GEMINI|DEEPSEEK|XAI"
+    r"|TOGETHER|GROQ|MISTRAL|COHERE|OPENROUTER|FIREWORKS|PERPLEXITY|REPLICATE|AZURE|VERTEXAI"
+    r"|BEDROCK|HUGGINGFACE|LITELLM)_(\w+_)?(API_KEY|BASE|URL|ENDPOINT)")
 WorkerFn = Callable[[dict[str, Any], Path], Awaitable[None]]
 
 
@@ -134,22 +137,19 @@ def _setting(key: str, default: str | None = None) -> str:
     return value
 
 
-def _worker_env() -> dict[str, str]:  # LLM keys + MCP vars only; never control-plane secrets
-    return {k: v for k, v in os.environ.items()
-            if (k.endswith("_API_KEY") and k != "DAYTONA_API_KEY")
-            or (k.startswith("LOOP_") and not k.startswith(("LOOP_AWS_", "LOOP_WORKER_")))}
+def _worker_env() -> dict[str, str]:  # allowlisted + `LOOP_WORKER_ENV=A,B` opt-ins only
+    opt_in = {n.strip() for n in os.environ.get("LOOP_WORKER_ENV", "").split(",")}
+    return {k: v for k, v in os.environ.items() if _WORKER_ENV.fullmatch(k) or k in opt_in}
 
 
 def _remote_script(fetch: str = "", push: str = "") -> str:
     """Unpack the bundle, run the trial, then tar the trial dir even if the run failed."""
     run = shlex.join(worker_command(f"{REMOTE_ROOT}/{SPEC_FILE}", f"{REMOTE_ROOT}/trial"))
     pip = shlex.join(shlex.split(_setting("LOOP_WORKER_PIP", f"loops-cli=={__version__}")))
-    setup = [f"mkdir -p {REMOTE_ROOT}", fetch, f"tar xzf {REMOTE_BUNDLE} -C {REMOTE_ROOT}",
-             f"(command -v loop >/dev/null || pip install -q {pip})",
-             f"cd {REMOTE_ROOT}"]
-    script = " && ".join(s for s in setup if s)
-    tail = f" && {push}" if push else ""
-    return f"{script} && {{ {run}; tar czf {REMOTE_TRIAL_TGZ} -C {REMOTE_ROOT}/trial .; }}{tail}"
+    steps = [f"mkdir -p {REMOTE_ROOT}", fetch, f"tar xzf {REMOTE_BUNDLE} -C {REMOTE_ROOT}",
+             f"(command -v loop >/dev/null || pip install -q {pip})", f"cd {REMOTE_ROOT}",
+             f"{{ {run}; tar czf {REMOTE_TRIAL_TGZ} -C {REMOTE_ROOT}/trial .; }}", push]
+    return " && ".join(s for s in steps if s)
 
 
 async def _quiet(fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> None:
@@ -171,10 +171,8 @@ def _unpack(archive: bytes, out_dir: Path) -> None:
                 raise InfraError(f"refusing unsafe tar member: {m.name!r}")
             targets.append((m, dest))
         for m, dest in targets:
-            if m.isdir():
-                dest.mkdir(parents=True, exist_ok=True)
-            else:
-                dest.parent.mkdir(parents=True, exist_ok=True)
+            (dest if m.isdir() else dest.parent).mkdir(parents=True, exist_ok=True)
+            if m.isreg():
                 with tar.extractfile(m) as src:  # type: ignore[union-attr]
                     dest.write_bytes(src.read())
 
