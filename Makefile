@@ -3,7 +3,7 @@
 check: lint arch test
 
 lint:
-	uv run ruff check src tests
+	uv run ruff check src tests examples
 	uv run lint-imports
 	uv run vulture src/loop --min-confidence 80
 

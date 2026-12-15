@@ -226,3 +226,81 @@ def test_figgie_runs_cleanly_via_cli_with_params_and_zero_sim_wording(tmp_path: 
     # Guard against accidental "sim" / "simulation" drift in Figgie's runtime events
     ev_text = (job / "trial-000" / "events.jsonl").read_text().lower()
     assert "simulation" not in ev_text
+    assert "goal suit" in ev_text and "$10" in ev_text  # LLM rules briefing emitted on table.open
+
+
+def test_buy_and_sell_reject_empty_book_and_never_fill_post_clear_adverse_quote() -> None:
+    fig = _mod()
+    env = fig.Figgie()
+    bank = {"seat_0": 300, "seat_1": 300, "seat_2": 300, "seat_3": 300, "pot": 200}
+    env.ledger = fig.AtomicLedger(bank)
+    st = fig.FiggieState(
+        n_seats=4, rounds=5, common_suit="spades", goal_suit="clubs",
+        deck_counts={"spades": 12, "clubs": 10, "hearts": 10, "diamonds": 8},
+        hands={
+            s: {"spades": 3, "clubs": 2, "hearts": 3, "diamonds": 2}
+            for s in bank if s != "pot"
+        },
+        bids={"hearts": ["seat_0", 12]}, offers={"spades": ["seat_2", 5]},
+    )
+    # Empty-book / self-quote checks in legal()
+    assert env.legal(st, "seat_1", fig.Order(kind="buy", suit="clubs")) is not None
+    assert env.legal(st, "seat_2", fig.Order(kind="buy", suit="spades")) is not None
+    assert env.legal(st, "seat_0", fig.Order(kind="sell", suit="hearts")) is not None
+    assert env.legal(st, "seat_1", fig.Order(kind="sell", suit="clubs")) is not None
+    assert env.legal(st, "seat_1", fig.Order(kind="buy", suit="spades")) is None
+
+    # Simulate worst-case intra-tick shuffle: seat_2 sells hearts (clears $5 spades ask),
+    # seat_3 posts $199 spades ask, seat_1's buy spades MUST NOT fill at $199.
+    class _FixedRng:
+        def shuffle(self, seq: list[str]) -> None:
+            seq[:] = ["seat_2", "seat_3", "seat_1", "seat_0"]
+
+    emitted: list[tuple[str, dict[str, Any]]] = []
+    actions = {
+        "seat_0": fig.Order(kind="pass"),
+        "seat_1": fig.Order(kind="buy", suit="spades"),
+        "seat_2": fig.Order(kind="sell", suit="hearts"),
+        "seat_3": fig.Order(kind="offer", suit="spades", price=199),
+    }
+    env.step(st, actions, _FixedRng(), lambda k, d, **kw: emitted.append((k, d)))
+    trades = [d for k, d in emitted if k == "trade"]
+    assert len(trades) == 1 and trades[0]["suit"] == "hearts"
+    assert env.ledger.balances["seat_1"] == Decimal(300)  # never ambushed at $199
+    assert st.offers["spades"] == ["seat_3", 199]
+
+
+def test_config_rejects_float_seats_and_init_guards_existing_files(tmp_path: Path) -> None:
+    fig = _mod()
+    try:
+        fig.Figgie().seats({"seats": 4.0})
+    except ValueError as exc:
+        assert "seats=4 or seats=5" in str(exc)
+    else:
+        raise AssertionError("expected ValueError for float seats=4.0")
+
+    # 5-seat TOML [params] override end-to-end
+    proj = tmp_path / "five_seat"
+    subprocess.run([str(LOOP), "init", str(proj)], check=True, capture_output=True)
+    toml = (proj / "contract.toml").read_text()
+    toml = toml.replace("# [params]\n# seats = 4", "[params]\nseats = 5")
+    (proj / "contract.toml").write_text(toml)
+    subprocess.run(
+        [str(LOOP), "run", str(proj), "-s", "5@policy:random", "--seed", "3", "--quiet"],
+        cwd=tmp_path, check=True, capture_output=True,
+    )
+    (job,) = list((tmp_path / "runs").iterdir())
+    res = json.loads((job / "trial-000" / "result.json").read_text())
+    assert res["status"] == "completed" and "pnl_seat_4" in res["metrics"]
+
+    # init refuses existing regular file and refuses overwriting existing contract.toml
+    blocker = tmp_path / "regular_file"
+    blocker.write_text("keep")
+    bad_file = subprocess.run([str(LOOP), "init", str(blocker)], capture_output=True, text=True)
+    assert bad_file.returncode == 2 and blocker.read_text() == "keep"
+
+    partial = tmp_path / "has_toml"
+    partial.mkdir()
+    (partial / "contract.toml").write_text("# mine\n")
+    bad_toml = subprocess.run([str(LOOP), "init", str(partial)], capture_output=True, text=True)
+    assert bad_toml.returncode == 2 and (partial / "contract.toml").read_text() == "# mine\n"

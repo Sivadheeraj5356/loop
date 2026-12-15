@@ -87,7 +87,7 @@ def _turn(obs: ObsBatch) -> dict[str, Any]:
     hint = {"waiting": f"Call await_turn(cursor={obs.cursor}) again now.",
             "ready": f"Call one action tool with turn_id={json.dumps(obs.action_token)}, then "
                      f"await_turn(cursor={obs.cursor}).",
-            "ended": "The game has ended. Stop calling tools."}[obs.status]
+            "ended": "The contract has ended. Stop calling tools."}[obs.status]
     events = [{"seq": e.seq, "kind": e.kind, "seat": e.seat, "data": e.data} for e in obs.events]
     return {"status": obs.status, "cursor": obs.cursor, "turn_id": obs.action_token,
             "events": events, "hint": hint}

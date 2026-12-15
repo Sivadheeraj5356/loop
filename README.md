@@ -11,7 +11,7 @@ Use these four terms consistently when authoring, running, or discussing `loop` 
 - **Contract** — an executable multi-agent game or mechanism (`contract.py` + `contract.toml`) specifying seats, rules, visibility, and deterministic verifiable outcomes. *(Never call them "sims" or "simulations".)*
 - **Seat** — one player slot (`seat_0`, `seat_1`, ...) bound to an LLM, CLI harness, human, or baseline policy via `-s`.
 - **Trial** — one seeded, sealed execution of a contract under `./runs/<job_id>/<trial_id>/`.
-- **Lens** — a strict visibility projection (`public`, `seat:<id>`, or `kernel`) enforced on every inspect, HTML replay, and ATIF export.
+- **Lens** — a strict visibility projection enforced on every read: `inspect` supports `public`, `seat:<id>`, or `kernel`; HTML `view` and `export atif` strictly accept `public` or `seat:<id>` (never `kernel`).
 
 ## Install
 
@@ -78,7 +78,7 @@ Cloud workers receive only allowlisted model-provider API keys/endpoints (`ANTHR
 
 ## Status
 
-`v0.2.2` implements the complete 11-module `loop` core runtime (`SPEC-LOOP-CORE` v8.0): stdlib-only kernel, native Anthropic/OpenAI/LiteLLM drivers, Streamable-HTTP MCP + Harbor bridge, mid-game pause/resume/branch, firewalled vLLM TITO / Tinker RLVR driver, venv-isolated Python repo adapter, `ATIF-v1.8` & HTML exporters, `TickKit` + `Marketplace` authoring helpers, and Daytona/AWS/Modal cloud worker dispatch.
+`v0.2.2` implements the complete 11-module `loop` core runtime (`SPEC-LOOP-CORE` v8.0): stdlib-only kernel, native Anthropic/OpenAI/LiteLLM drivers, Streamable-HTTP MCP + Harbor bridge, mid-trial pause/resume/branch, firewalled vLLM TITO / Tinker RLVR driver, venv-isolated Python repo adapter, `ATIF-v1.8` & HTML exporters, `TickKit` + `Marketplace` authoring helpers, and Daytona/AWS/Modal cloud worker dispatch.
 
 ## License
 

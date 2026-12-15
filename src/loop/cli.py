@@ -455,18 +455,25 @@ def _figgie_template() -> str:
     bundled = importlib.resources.files("loop").joinpath("figgie.template")
     if bundled.is_file():
         return bundled.read_text(encoding="utf-8")
-    return (Path(__file__).resolve().parents[2] / "examples" / "figgie.py").read_text("utf-8")
+    fallback = Path(__file__).resolve().parents[2] / "examples" / "figgie.py"
+    try:
+        return fallback.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise _fail(f"bundled Figgie template missing: {exc}") from exc
 
 
 @app.command()
 def init(directory: Annotated[Path, typer.Argument(help="Target dir.")] = Path("figgie")) -> None:
     """Scaffold a runnable Figgie card-trading contract (`contract.toml` + `contract.py`)."""
-    if (directory / "contract.py").exists():
-        raise _fail(f"{directory / 'contract.py'} already exists; refusing to overwrite it")
+    if directory.exists() and not directory.is_dir():
+        raise _fail(f"{directory} exists and is not a directory")
+    for fname in ("contract.py", "contract.toml"):
+        if (directory / fname).exists():
+            raise _fail(f"{directory / fname} already exists; refusing to overwrite it")
     name = re.sub(r"\W+", "_", directory.resolve().name).strip("_").lower() or "figgie"
+    body = _figgie_template().replace('name = "figgie"', f'name = "{name}"', 1)
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "contract.toml").write_text(SCAFFOLD_TOML.replace("{name}", name), "utf-8")
-    body = _figgie_template().replace('name = "figgie"', f'name = "{name}"', 1)
     (directory / "contract.py").write_text(body, encoding="utf-8")
     typer.echo(f"Next: loop run {directory} -s 4@policy:random && loop inspect latest")
 

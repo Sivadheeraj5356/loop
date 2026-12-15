@@ -33,8 +33,8 @@ _TASK_TOML = '[[environment.mcp_servers]]\nname = "loop"\ntransport = "streamabl
 _DOCKERFILE = ("FROM ubuntu:24.04\nRUN apt-get update && apt-get install -y --no-install-recommends"
                " curl ca-certificates && rm -rf /var/lib/apt/lists/*\nWORKDIR /app\n")
 _OVERLAY = 'services:\n  main:\n    extra_hosts:\n      - "host.docker.internal:host-gateway"\n'
-_TASK = ("You play seat `{seat}` of a multi-agent game through the tools of the `loop` MCP "
-         f"server. {INSTRUCTIONS} Use no other tool and touch no files.")
+_TASK = (f"You play seat `{{seat}}` via the `loop` MCP server. {INSTRUCTIONS} "
+         "Use no other tool and touch no files.")
 # What Harbor's `oracle` agent runs in the sandbox: the bare MCP handshake, for `doctor`.
 _SOLVE_SH = """#!/bin/bash
 set -eu
