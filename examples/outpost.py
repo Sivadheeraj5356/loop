@@ -85,8 +85,10 @@ class OutpostState(TickState):
 def _config(params: dict[str, Any]) -> tuple[int, str]:
     cycles = params.get("cycles", 6)
     diff = params.get("difficulty", "normal")
-    if "seats" in params and (isinstance(params["seats"], bool) or params["seats"] != 4):
-        raise ValueError(f"Outpost requires exactly 4 seats, got {params['seats']!r}")
+    if "seats" in params:
+        n = params["seats"]
+        if isinstance(n, bool) or not isinstance(n, int) or n != 4:
+            raise ValueError(f"Outpost requires exactly 4 seats, got {n!r}")
     if isinstance(cycles, bool) or not isinstance(cycles, int) or cycles < 1:
         raise ValueError(f"cycles must be a positive int, got {cycles!r}")
     if diff not in ("normal", "hard"):
@@ -150,6 +152,11 @@ class Outpost(TickKit):
             "wreckage_parts": int(self.ledger.balances["wreckage"]), "rules": RULES,
         })
         self._emit_sensors(state, emit)
+        for post in self.board.posts:  # replay prior crew radio when resuming mid-trial
+            emit("board.post", dict(post), seat=post.get("seat"))
+        if state.phase == "act":
+            emit("phase.act", {"cycle": state.cycle_idx + 1, "systems": dict(state.systems),
+                               "depot_parts": int(self.ledger.balances["depot"])})
 
     def legal(self, state: OutpostState, seat_id: str, action: Action) -> str | None:
         expected = Brief if state.phase == "brief" else CrewAction
@@ -251,7 +258,7 @@ class Outpost(TickKit):
         return None
 
     def _finish(self, state: OutpostState, *, survived: bool, emit: Any) -> Outcome:
-        completed_cycles = state.cycles if survived else state.cycle_idx + 1
+        completed_cycles = state.cycles if survived else state.cycle_idx
         conserved = self.ledger.total() == Decimal(START_DEPOT + START_WRECKAGE)
         emit("outpost.settled", {
             "survived": survived, "cycles_survived": completed_cycles,

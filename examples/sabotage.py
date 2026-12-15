@@ -86,8 +86,10 @@ class SabotageState(TickState):
 
 
 def _validate_params(params: dict[str, Any]) -> None:
-    if "seats" in params and (isinstance(params["seats"], bool) or params["seats"] != 5):
-        raise ValueError(f"Sabotage requires exactly 5 seats, got {params['seats']!r}")
+    if "seats" in params:
+        n = params["seats"]
+        if isinstance(n, bool) or not isinstance(n, int) or n != 5:
+            raise ValueError(f"Sabotage requires exactly 5 seats, got {n!r}")
 
 
 class Sabotage(TickKit):
@@ -112,6 +114,9 @@ class Sabotage(TickKit):
 
     def opening(self, state: SabotageState, emit: Any) -> None:
         """Emit live public mission state and each seat's secret team card (safe on `--from`)."""
+        # Re-bind Saboteur DM topology from restored state (PrivateDMs is stateless on resume).
+        s0, s1 = state.saboteurs
+        self.dms = PrivateDMs({s0: [s1], s1: [s0]})
         sabs = set(state.saboteurs)
         emit("table.open", {
             "mission": state.mission_idx + 1, "mission_size": MISSION_SIZES[state.mission_idx],
@@ -121,6 +126,8 @@ class Sabotage(TickKit):
             "reject_streak": state.reject_streak, "max_rejects": MAX_REJECTS, "rules": RULES,
         })
         emit("nature.teams", {"saboteurs": list(state.saboteurs)}, vis="kernel")
+        for post in self.board.posts:  # replay prior debate when resuming mid-match
+            emit("board.post", dict(post), seat=post.get("seat"))
         for seat in SEATS:
             if seat in sabs:
                 ally = next(s for s in state.saboteurs if s != seat)

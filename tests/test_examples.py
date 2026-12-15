@@ -54,15 +54,33 @@ async def test_sabotage_many_vs_many_privacy_lenses_dms_and_pause_resume() -> No
     team_ev = next(e.data for e in sab_view if e.kind == "private.team")
     assert team_ev["team"] == "saboteur" and team_ev["ally"] in (sabs - {sab_seat})
 
-    # Resume to completion
+    # Resume on a DIFFERENT branch ("g1") & seed (99) so setup() rolls different random saboteurs;
+    # verifies opening() re-binds PrivateDMs from restored state.saboteurs and replays board posts.
+    resumed_trial = Trial(
+        "s1-g1", "sabotage", {}, 99, "g1",
+        tuple((f"seat_{i}", "policy:random") for i in range(5)),
+    )
     resumed_events: list[Any] = []
     done = await run_trial(
-        mod.Sabotage(), trial, {f"seat_{i}": random_seat for i in range(5)},
+        mod.Sabotage(), resumed_trial, {f"seat_{i}": random_seat for i in range(5)},
         resumed_events.append, initial_state=saved[0],
     )
     assert done.status == "completed"
     assert done.metrics["loyalists_won"] + done.metrics["saboteurs_won"] == 1.0
     assert sum(done.metrics[f"won_{s}"] for s in mod.SEATS) in (2.0, 3.0)
+    # Branched resume directly on phase="vote" preserves DMs and replays prior board posts
+    for stop_tick in (0, 1, 2):
+        snap: list[dict[str, Any]] = []
+        await run_trial(
+            mod.Sabotage(), trial, {f"seat_{i}": random_seat for i in range(5)},
+            stop_at=("tick", stop_tick), on_pause=snap.append,
+        )
+        if snap:
+            res = await run_trial(
+                mod.Sabotage(), resumed_trial, {f"seat_{i}": random_seat for i in range(5)},
+                initial_state=snap[0],
+            )
+            assert res.status == "completed"
 
 
 def test_sabotage_loyalists_cannot_play_sabotage_and_5_rejects_hands_win_to_saboteurs() -> None:
@@ -151,22 +169,58 @@ async def test_outpost_many_vs_world_coordinated_crew_survives_and_sensors_stay_
     assert all(e.data["sensor"] == "hull" for e in s0 if e.kind == "private.sensor")
 
 
-async def test_outpost_pause_resume_and_random_runs_cleanly() -> None:
+async def test_outpost_pause_resume_mid_cycle_act_and_cycles_survived_on_loss() -> None:
     mod = _load(OUTPOST, "outpost_resume_test")
+    # 1. Pause at tick=1 (mid-cycle phase="act") and resume coordinated crew on branch "g1":
+    #    verifies saved board posts + phase.act replay so crew survives cleanly.
     saved: list[dict[str, Any]] = []
     trial = Trial(
-        "o2", "outpost", {"cycles": 4}, 5, "main",
-        tuple((f"seat_{i}", "policy:random") for i in range(4)),
+        "o2", "outpost", {"cycles": 6}, 42, "main",
+        tuple((f"seat_{i}", "py:coord") for i in range(4)),
     )
     paused = await run_trial(
-        mod.Outpost(), trial, {s: random_seat for s in mod.SEATS},
-        stop_at=("tick", 2), on_pause=saved.append,
+        mod.Outpost(), trial, {s: _coordinated_crew_seat for s in mod.SEATS},
+        stop_at=("tick", 1), on_pause=saved.append,
     )
-    assert paused.status == "paused" and saved
+    assert paused.status == "paused" and saved and saved[0]["state"]["phase"] == "act"
+    branch_trial = Trial(
+        "o2-g1", "outpost", {"cycles": 6}, 99, "g1",
+        tuple((f"seat_{i}", "py:coord") for i in range(4)),
+    )
     resumed = await run_trial(
-        mod.Outpost(), trial, {s: random_seat for s in mod.SEATS}, initial_state=saved[0],
+        mod.Outpost(), branch_trial, {s: _coordinated_crew_seat for s in mod.SEATS},
+        initial_state=saved[0],
     )
-    assert resumed.status == "completed" and resumed.metrics["ledger_conserved"] == 1.0
+    assert resumed.status == "completed" and resumed.metrics["survived"] == 1.0
+    assert resumed.metrics["cycles_survived"] == 6 and resumed.metrics["ledger_conserved"] == 1.0
+
+    # 2. Failure during cycle 1 reports cycles_survived == 0 (not 1)
+    env = mod.Outpost()
+    env.ledger = mod.AtomicLedger({"depot": 8, "wreckage": 40, "used": 0})
+    st = mod.OutpostState(
+        cycles=6, cycle_idx=0, phase="act",
+        systems={"hull": 5, "oxygen": 60, "power": 60},
+        hazards={"hull": 20, "oxygen": 10, "power": 10}, cascade_system="hull",
+    )
+    acts = {s: mod.CrewAction(task="scavenge") for s in mod.SEATS}
+
+    class _NoopRng:
+        def shuffle(self, seq: list[str]) -> None:
+            pass
+
+    lost = env._step_act(st, acts, _NoopRng(), lambda *a, **k: None)
+    assert lost is not None and lost.metrics["survived"] == 0.0
+    assert lost.metrics["cycles_survived"] == 0
+
+    # 3. Float seats rejected cleanly on both Sabotage and Outpost
+    sab = _load(SABOTAGE, "sabotage_float_test")
+    for cls, bad in ((sab.Sabotage, 5.0), (mod.Outpost, 4.0)):
+        try:
+            cls().seats({"seats": bad})
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"{cls.__name__} accepted float seats={bad}")
 
 
 def test_cli_init_scaffolds_and_runs_all_three_templates(tmp_path: Path) -> None:

@@ -170,7 +170,7 @@ def test_settlement_pays_10_per_goal_card_and_splits_majority_bonus_on_ties() ->
     assert out.metrics["pnl_seat_2"] == -40.0  # 300 + 10 - 350 = -40
     assert out.metrics["ledger_conserved"] == 1.0 and env.ledger.balances["pot"] == Decimal(0)
 
-    # Case 2: 10-card goal suit, 3-way tie at 3 cards each -> $100 / 3 exact 6dp symmetric split
+    # Case 2: 10-card goal suit, 3-way tie at 3 cards each -> $100 / 3 exact cents, $0 pot dust
     env2 = fig.Figgie()
     env2.ledger = fig.AtomicLedger(bank)
     st2 = fig.FiggieState(
@@ -186,7 +186,9 @@ def test_settlement_pays_10_per_goal_card_and_splits_majority_bonus_on_ties() ->
     env2._settle_round(st2, lambda *a, **k: None)
     out2 = env2._finish(st2)
     assert out2.metrics["ledger_conserved"] == 1.0
-    assert out2.metrics["pnl_seat_0"] == out2.metrics["pnl_seat_1"] == out2.metrics["pnl_seat_2"]
+    assert env2.ledger.balances["pot"] == Decimal(0)
+    assert abs(sum(out2.metrics[f"pnl_seat_{i}"] for i in range(4))) < 1e-9
+    assert sorted(out2.metrics[f"pnl_seat_{i}"] for i in range(3)) == [13.33, 13.33, 13.34]
     assert env2.ledger.total() == Decimal(1400)
 
 
@@ -299,6 +301,9 @@ async def test_live_figgie_rules_cancel_own_quote_update_price_cap_and_multi_rou
     )
     assert env.legal(st, "seat_1", fig.Order(kind="cancel", suit="clubs")) is not None
     assert env.legal(st, "seat_0", fig.Order(kind="cancel", suit="clubs")) is None
+    # Self-crossing quotes rejected in legal() with feedback
+    assert env.legal(st, "seat_2", fig.Order(kind="bid", suit="spades", price=10)) is not None
+    assert env.legal(st, "seat_0", fig.Order(kind="offer", suit="clubs", price=10)) is not None
 
     class _OrderRng:
         def shuffle(self, seq: list[str]) -> None:
@@ -334,7 +339,9 @@ async def test_live_figgie_rules_cancel_own_quote_update_price_cap_and_multi_rou
     assert out.metrics["ledger_conserved"] == 1.0
     settled = [e.data for e in events if e.kind == "round.settled"]
     assert [s["round"] for s in settled] == [1, 2, 3]
-    assert abs(sum(out.metrics[f"pnl_seat_{i}"] for i in range(4))) < 1e-4
+    opens = [e.data for e in events if e.kind == "table.open"]
+    assert [(o["round"], o["tick_in_round"]) for o in opens] == [(1, 0), (2, 0), (3, 0)]
+    assert abs(sum(out.metrics[f"pnl_seat_{i}"] for i in range(4))) < 1e-9
 
 
 def test_config_rejects_float_seats_and_init_guards_existing_files(tmp_path: Path) -> None:

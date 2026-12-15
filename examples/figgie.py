@@ -34,7 +34,7 @@ STARTING_BANK = 350
 POT = 200
 POT_ACCOUNT = "pot"
 HOUSE_ACCOUNT = "house"
-MICROS = 10**6
+CENTS = 100
 RULES = (
     "Figgie: 40-card deck has suit counts (12, 10, 10, 8) across black (spades/clubs) and red "
     "(hearts/diamonds). Hidden goal suit is the same-color partner of the 12-card suit. Quotes "
@@ -144,11 +144,14 @@ class Figgie(TickKit):
     def _chips(self, state: FiggieState, seat: str) -> Decimal:
         return self.ledger.balances[seat] - Decimal(state.debt.get(seat, "0"))
 
-    def opening(self, state: FiggieState, emit: Any) -> None:
+    def opening(
+        self, state: FiggieState, emit: Any, *, tick_in_round: int | None = None
+    ) -> None:
         """Emit live public table state and each seat's private hand (accurate on `--from` too)."""
         emit("table.open", {
             "round": state.round_idx + 1, "rounds": state.rounds,
-            "tick_in_round": state.tick % state.ticks, "ticks": state.ticks,
+            "tick_in_round": state.tick % state.ticks if tick_in_round is None else tick_in_round,
+            "ticks": state.ticks,
             "seats": state.n_seats, "pot": float(self.ledger.balances[POT_ACCOUNT]),
             "starting_bank": STARTING_BANK, "ante": POT // state.n_seats,
             "trades": state.trades, "rules": RULES,
@@ -165,8 +168,12 @@ class Figgie(TickKit):
         kind, suit = action.kind, action.suit
         if kind in ("offer", "sell") and state.hands[seat_id][suit] < 1:
             return f"you hold 0 {suit} cards"
-        if kind == "bid" and Decimal(action.price) > self.ledger.balances[seat_id]:
-            return f"bid ${action.price} exceeds cash ${self.ledger.balances[seat_id]}"
+        if kind == "bid":
+            return self._legal_bid(state, seat_id, suit, action.price)
+        if kind == "offer":
+            bid = state.bids.get(suit)
+            if bid and bid[0] == seat_id and action.price <= bid[1]:
+                return f"offer ${action.price} crosses your own {suit} bid ${bid[1]}"
         if kind == "buy":
             return self._legal_buy(state, seat_id, suit)
         if kind == "sell":
@@ -175,6 +182,14 @@ class Figgie(TickKit):
             bid, ask = state.bids.get(suit), state.offers.get(suit)
             if not ((bid and bid[0] == seat_id) or (ask and ask[0] == seat_id)):
                 return f"no active {suit} quote to cancel"
+        return None
+
+    def _legal_bid(self, state: FiggieState, seat_id: str, suit: str, price: int) -> str | None:
+        if Decimal(price) > self.ledger.balances[seat_id]:
+            return f"bid ${price} exceeds cash ${self.ledger.balances[seat_id]}"
+        ask = state.offers.get(suit)
+        if ask and ask[0] == seat_id and price >= ask[1]:
+            return f"bid ${price} crosses your own {suit} offer ${ask[1]}"
         return None
 
     def _legal_buy(self, state: FiggieState, seat_id: str, suit: str) -> str | None:
@@ -210,7 +225,7 @@ class Figgie(TickKit):
         })
         if (state.tick + 1) % state.ticks != 0:
             return None
-        self._settle_round(state, emit)
+        self._settle_round(state, emit, rng)
         if state.round_idx + 1 >= state.rounds:
             return self._finish(state)
         self._next_round(state, rng, emit)
@@ -289,7 +304,7 @@ class Figgie(TickKit):
             state.offers[suit] = [seat, price]
             emit("quote", {"kind": "offer", "seat": seat, "suit": suit, "price": price})
 
-    def _settle_round(self, state: FiggieState, emit: Any) -> None:
+    def _settle_round(self, state: FiggieState, emit: Any, rng: Any = None) -> None:
         seats, goal = _seat_ids(state.n_seats), state.goal_suit
         goal_held = {s: state.hands[s][goal] for s in seats}
         r = state.round_idx
@@ -298,13 +313,15 @@ class Figgie(TickKit):
                 self.ledger.transfer(
                     POT_ACCOUNT, seat, 10 * goal_held[seat], ref=f"r{r}:cards:{seat}"
                 )
-        bonus_pool = int(self.ledger.balances[POT_ACCOUNT])  # $100 (10-card) or $120 (8-card)
+        bonus_cents = int((self.ledger.balances[POT_ACCOUNT] * CENTS).to_integral_exact())
         top = max(goal_held.values())
         winners = sorted(s for s in seats if goal_held[s] == top)
-        share = Decimal((bonus_pool * MICROS) // len(winners)) / MICROS
+        base_cents, rem_cents = divmod(bonus_cents, len(winners))
+        extra = set(rng.sample(winners, rem_cents) if rng is not None else winners[:rem_cents])
         for seat in winners:
-            if share > 0:
-                self.ledger.transfer(POT_ACCOUNT, seat, share, ref=f"r{r}:bonus:{seat}")
+            payout = Decimal(base_cents + (1 if seat in extra else 0)) / CENTS
+            if payout > 0:
+                self.ledger.transfer(POT_ACCOUNT, seat, payout, ref=f"r{r}:bonus:{seat}")
         for seat in seats:
             owed = Decimal(state.debt.get(seat, "0"))
             repay = min(owed, self.ledger.balances[seat])
@@ -313,12 +330,13 @@ class Figgie(TickKit):
                 state.debt[seat] = str(owed - repay)
         state.bids.clear()
         state.offers.clear()
+        bonus_pool = bonus_cents // CENTS
         state.last_bonus_pool, state.last_majority_winners = bonus_pool, len(winners)
         pnl = {s: float(self._chips(state, s) - STARTING_BANK) for s in seats}
         emit("round.settled", {
             "round": r + 1, "common_suit": state.common_suit, "goal_suit": goal,
             "goal_suit_count": state.deck_counts[goal], "deck_counts": state.deck_counts,
-            "majority_winners": winners, "majority_bonus_each": float(share),
+            "majority_winners": winners, "majority_bonus_each": float(Decimal(base_cents) / CENTS),
             "hands": state.hands, "pnl": pnl,
         })
         emit("nature.audit", {
@@ -339,7 +357,7 @@ class Figgie(TickKit):
         common, counts, hands = _deal(state.n_seats, rng)
         state.common_suit, state.goal_suit = common, PARTNER[common]
         state.deck_counts, state.hands = counts, hands
-        self.opening(state, emit)
+        self.opening(state, emit, tick_in_round=0)
 
     def _finish(self, state: FiggieState) -> Outcome:
         seats = _seat_ids(state.n_seats)
