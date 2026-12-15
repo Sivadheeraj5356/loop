@@ -60,6 +60,9 @@ line-length = 100
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "C90"]
 
+[tool.ruff.lint.isort]
+known-first-party = ["loop"]
+
 [tool.ruff.lint.mccabe]
 max-complexity = 12
 
