@@ -50,7 +50,9 @@ def scrub_tokens(text: str) -> str:
 def scrub_file(src: Path, dst: Path | None = None) -> None:
     """Write `src` with its capability URLs scrubbed to `dst` (default: back in place)."""
     text = scrub_tokens(Path(src).read_text(encoding="utf-8", errors="replace"))
-    Path(dst or src).write_text(text, encoding="utf-8")
+    target = Path(dst or src)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text, encoding="utf-8")
 
 
 class _RpcError(Exception):
@@ -184,6 +186,9 @@ class MCPBridge:
         base = (self._public or os.environ.get("LOOP_MCP_PUBLIC_URL")
                 or f"http://host.docker.internal:{self.port}")
         return f"{base.rstrip('/')}/mcp/{token}"
+
+    def __contains__(self, seat_id: str) -> bool:
+        return seat_id in self._tokens
 
     def local_url(self, seat_id: str) -> str:
         """The seat's URL for processes on this host. `KeyError` once revoked."""

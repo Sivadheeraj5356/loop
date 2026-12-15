@@ -83,7 +83,10 @@ def _bind_seats(seat_ids: list[str], flags: list[str]) -> tuple[tuple[str, str],
         count, agent = re.fullmatch(r"(?:(\d+)[@=])?(.*)", flag).groups()
         if not agent:
             raise _fail(f"bad seat flag {flag!r}; expected [N@]AGENT")
-        agent = "py:" + agent[3:] if agent.startswith("py=") else agent  # 1@py=pkg.mod:fn
+        for prefix in ("py=", "exec=", "harbor="):
+            if agent.startswith(prefix):
+                agent = f"{prefix[:-1]}:{agent[len(prefix):]}"
+                break
         agents += [agent] * int(count or 1)
     if len(agents) != len(seat_ids):
         raise _fail(f"contract has {len(seat_ids)} seats but -s assigns {len(agents)}")
@@ -146,6 +149,8 @@ async def _run_one(env_cls: type, trial: Trial, trial_dir: Path, limits: dict[st
     free_text = bool(getattr(env_cls, "free_text", False))
     needs_mcp = any(a.startswith(("exec:", "harbor:")) for _, a in trial.seats)
     has_harbor = any(a.startswith("harbor:") for _, a in trial.seats)
+    if has_harbor:
+        clocks.setdefault("connect_timeout_sec", 300.0)
 
     async def play_with(directory: Path, bridge: Any) -> Outcome:
         for seat_id, _ in trial.seats:

@@ -58,11 +58,13 @@ def build_task_dir(mcp_url: str, instruction: str, *, parent: Path | None = None
     files = {"task.toml": f"{_TASK_TOML}url = {json.dumps(mcp_url)}\n",  # JSON string = TOML
              "instruction.md": f"{instruction}\n",
              "environment/Dockerfile": _DOCKERFILE,
-             "solution/solve.sh": _SOLVE_SH.replace("__URL__", shlex.quote(mcp_url))}
+             "solution/solve.sh": _SOLVE_SH.replace("__URL__", shlex.quote(mcp_url)),
+             "tests/test.sh": "#!/bin/sh\nexit 0\n"}
     for name, text in files.items():
         (task / name).parent.mkdir(exist_ok=True)
         (task / name).write_text(text, encoding="utf-8")
     (task / "solution" / "solve.sh").chmod(0o700)
+    (task / "tests" / "test.sh").chmod(0o700)
     return task
 
 
@@ -139,9 +141,9 @@ async def _supervise(cmd: list[str], log: Callable[[str], None], stop_wait_sec: 
         finally:  # synchronous, so even a second cancellation cannot skip it
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(proc.pid, signal.SIGKILL)  # pgid == pid: it leads its own session
+            pump.cancel()
         await proc.wait()
         await asyncio.wait([pump], timeout=1.0)  # EOF, unless an escaped child holds the pipe
-        pump.cancel()
 
 
 def _compose_down(docker_bin: str, project: str, log: Callable[[str], None]) -> None:
@@ -151,6 +153,26 @@ def _compose_down(docker_bin: str, project: str, log: Callable[[str], None]) -> 
         subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=120, check=True)
     except (OSError, subprocess.SubprocessError) as exc:
         log(f"docker compose down failed: {exc}")
+
+
+def _harbor_error(out_dir: Path, code: int) -> str:
+    """Harbor `trial.run()` and `oracle` often exit 0 on failure; inspect their files too."""
+    if code:
+        return f"harbor exited with status {code} (see job.log)"
+    result = out_dir / "result.json"
+    if result.is_file():
+        with contextlib.suppress(OSError, ValueError):
+            exc = json.loads(result.read_text(encoding="utf-8")).get("exception_info")
+            if isinstance(exc, dict):
+                kind = exc.get("exception_type") or "error"
+                msg = exc.get("exception_message") or ""
+                return scrub_tokens(f"harbor {kind}: {msg}")[:240]
+    exit_file = out_dir / "agent" / "exit-code.txt"
+    if exit_file.is_file():
+        rc = exit_file.read_text(encoding="utf-8", errors="replace").strip()
+        if rc and rc != "0":
+            return f"harbor agent exited with status {rc} (see job.log)"
+    return ""
 
 
 def make_harbor_seat(bridge: MCPBridge, *, agent: str, env: str, trial_dir: Path,
@@ -172,18 +194,17 @@ def make_harbor_seat(bridge: MCPBridge, *, agent: str, env: str, trial_dir: Path
             task = build_task_dir(url, _TASK.format(seat=seat_id), parent=work)
             cmd = build_harbor_cmd(task, env=env, agent=agent, trial_name=name, mcp_url=url,
                                    trials_dir=work / "trials", model=model, harbor_bin=harbor_bin)
+            out_dir = work / "trials" / name
             try:
                 code = await _supervise(cmd, log, sigint_wait_sec)
             finally:
                 if env == "docker":
                     await asyncio.to_thread(_compose_down, docker_bin, f"{name}__env", log)
-                trajectory = work / "trials" / name / "agent" / "trajectory.json"
+                trajectory = out_dir / "agent" / "trajectory.json"
                 if trajectory.is_file():
-                    kept = trial_dir / "seats" / seat_id
-                    kept.mkdir(parents=True, exist_ok=True)
-                    scrub_file(trajectory, kept / "trajectory.json")
-            if code:
-                raise InfraError(f"harbor exited with status {code} (see job.log)")
+                    scrub_file(trajectory, trial_dir / "seats" / seat_id / "trajectory.json")
+            if err := _harbor_error(out_dir, code):
+                raise InfraError(err)
         finally:
             bridge.revoke(seat_id)
             shutil.rmtree(work, ignore_errors=True)
@@ -266,7 +287,7 @@ async def _l1(harbor_bin: str, docker_bin: str) -> list[dict[str, Any]]:
     """A real `oracle` trial in Docker whose solve.sh handshakes with a live bridge."""
     work = Path(tempfile.mkdtemp(prefix="loop-doctor-"))
     try:
-        async with MCPBridge(host=os.environ.get("LOOP_MCP_HOST", "127.0.0.1")) as bridge:
+        async with MCPBridge(host=os.environ.get("LOOP_MCP_HOST", "0.0.0.0")) as bridge:
             seat = make_harbor_seat(bridge, agent="oracle", env="docker", harbor_bin=harbor_bin,
                                     docker_bin=docker_bin, trial_dir=work / "doctor",
                                     sigint_wait_sec=30.0)

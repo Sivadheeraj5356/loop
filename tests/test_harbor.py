@@ -223,10 +223,11 @@ def test_task_toml_validates_against_real_harbor_task_config(tmp_path: Path) -> 
     python = first[2:].strip() if first.startswith("#!") else ""
     if not python or not Path(python).exists():
         pytest.skip("real Harbor install not found")
-    check = ("import sys; from harbor.models.task.config import TaskConfig; "
-             "c = TaskConfig.model_validate_toml(open(sys.argv[1]).read()); "
-             "print(c.environment.mcp_servers[0].transport)")
-    proc = subprocess.run([python, "-c", check, str(task / "task.toml")],
+    check = ("import sys; from pathlib import Path; "
+             "from harbor.models.task.task import Task; "
+             "t = Task(Path(sys.argv[1])); "
+             "print(t.config.environment.mcp_servers[0].transport)")
+    proc = subprocess.run([python, "-c", check, str(task)],
                           capture_output=True, text=True, timeout=60)
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout.strip() == "streamable-http"
@@ -518,3 +519,57 @@ async def test_doctor_l1_oracle_trial_over_live_capability_url(
         except httpx.TransportError:
             late = None
     assert late is None or late.status_code == 404
+
+
+async def test_harbor_exit_zero_with_result_exception_or_agent_rc_raises_infra(
+        tmp_path: Path) -> None:
+    """Harbor exits 0 when trial.run() records exception_info or oracle writes exit-code.txt."""
+    import random
+
+    from loop.core import InfraError
+    from loop.harbor import make_harbor_seat
+    from loop.mcp import MCPBridge
+
+    class _Port:
+        def action_specs(self, _seat_id: str) -> tuple:
+            return ()
+
+    for kind in ("exception_info", "exit_code"):
+        script = tmp_path / f"harbor_{kind}.py"
+        if kind == "exception_info":
+            body = (
+                "out.mkdir(parents=True, exist_ok=True)\n"
+                "(out / 'result.json').write_text(json.dumps({'exception_info': "
+                "{'exception_type': 'AgentSetupTimeoutError', "
+                "'exception_message': f'boom at https://x.example/mcp/{tok}'}}))\n"
+            )
+        else:
+            body = (
+                "(out / 'agent').mkdir(parents=True, exist_ok=True)\n"
+                "(out / 'agent' / 'exit-code.txt').write_text('7\\n')\n"
+            )
+        script.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "from pathlib import Path\n"
+            "a = sys.argv[1:]\n"
+            "name = a[a.index('--trial-name') + 1]\n"
+            "tdir = Path(a[a.index('--trials-dir') + 1])\n"
+            "tok = 'A' * 43\n"
+            "out = tdir / name\n" + body
+        )
+        script.chmod(0o755)
+        ddir = tmp_path / f"d_{kind}"
+        ddir.mkdir()
+        docker, _ = _fake_docker(ddir)
+        async with MCPBridge() as bridge:
+            seat = make_harbor_seat(bridge, agent="oracle", env="daytona",
+                                    trial_dir=tmp_path / f"tr_{kind}",
+                                    harbor_bin=str(script), docker_bin=str(docker))
+            with pytest.raises(InfraError) as exc_info:
+                await seat("seat_0", _Port(), random.Random(0))
+        assert "A" * 43 not in str(exc_info.value)
+        if kind == "exception_info":
+            assert "AgentSetupTimeoutError" in str(exc_info.value)
+        else:
+            assert "status 7" in str(exc_info.value)
