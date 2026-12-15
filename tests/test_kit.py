@@ -884,7 +884,6 @@ def test_kit_catalog_is_json_and_every_snippet_runs() -> None:
     assert "(sender, recipient)" in by_name["PrivateDMs"]["visibility"]
 
 
-@pytest.mark.xfail(strict=True, reason="v022: TickKit doc lacks public-role / --from guidance")
 async def test_tickkit_doc_teaches_public_roles_and_resume_with_a_runnable_stateful_snippet(
         ) -> None:
     (entry,) = [e for e in kit.kit_catalog() if e["name"] == "TickKit"]

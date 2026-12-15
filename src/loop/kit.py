@@ -350,20 +350,26 @@ class TickState(BaseModel):
 
 
 class TickKit:
-    """Tick-scheduled contract base (`Simultaneous` or `Sequential`) with automatic JSON snapshots
-    and `ctx.boundary("tick", tick)` pause hooks. Set `free_text = True` on the class when using
-    free-text helpers (`PublicBoard("free")`, `PrivateDMs`). Visibility: `tick` events are public.
+    """Tick-scheduled contract base (`Simultaneous`/`Sequential`): JSON snapshots, `ctx.boundary(
+    "tick", tick)` pauses; free-text helpers need `free_text = True`. `SeatSpec.role` is PUBLIC:
+    deal secret roles/clues via vis=(seat,), kernel-only audits via vis="kernel". `--from` resume:
+    setup(ctx) runs, saved State & helpers restore, then opening() re-runs into an EMPTY log
+    (re-emit live state there, never deal there). Visibility: `tick` events are public.
 
         from loop.core import Outcome, SeatSpec
-        from loop.kit import Action, Sequential, TickKit
-        class Bid(Action):  # tool "bid"; a docstring describes it to agents
-            amount: int
+        from loop.kit import Action, AtomicLedger, TickKit, TickState
+        class Bid(Action): amount: int  # tool "bid"; a docstring describes it to agents
+        class State(TickState): clue: dict[str, int] = {}  # what a pause saves (+ helpers)
         class Auction(TickKit):
-            schedule, actions = Sequential, (Bid,)
+            actions, State = (Bid,), State
             def seats(self, params): return (SeatSpec("a", "bidder"), SeatSpec("b", "bidder"))
-            def step(self, state, actions, rng, emit):
-                emit("bids", {s: b.amount for s, b in actions.items()})
-                return Outcome("completed", None, {}) if state.tick == 2 else None
+            def setup(self, ctx):  # deal here: on --from, saved State and helpers replace it
+                self.ledger = AtomicLedger({"a": ctx.trial.params.get("cash", 9), "b": 9})
+                return self.State(clue=dict(zip("ab", ctx.rng("deal", 0).sample(range(9), 2))))
+            def opening(self, state, emit):  # re-runs on --from: re-emit, never deal
+                for s, clue in state.clue.items():
+                    emit("brief", {"clue": clue, "cash": str(self.ledger.balances[s])}, vis=(s,))
+            def step(self, state, actions, rng, emit): return Outcome("completed", None, {})
     """
     schedule: str = Simultaneous
     actions: tuple[type[BaseModel], ...] = ()
