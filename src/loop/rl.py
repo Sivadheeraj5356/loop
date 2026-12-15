@@ -1,7 +1,5 @@
 """Firewalled RLVR TITO seat surface (`vLLM` / Tinker -> `turns.jsonl`) and `harvest()`.
-
-NEVER imports `loop.llm` or `litellm`. Enforces append-only token-prefix continuity.
-"""
+NEVER imports `loop.llm` or `litellm`. Enforces append-only token-prefix continuity."""
 
 from __future__ import annotations
 
@@ -162,20 +160,15 @@ async def _decide_turns(seat_id: str, port: ActionPort, client: httpx.AsyncClien
                         cfg: dict[str, Any]) -> tuple[bool, PrevTurn]:
     obs_start, obs_end = obs_range
     deadline = None if deadline_s is None else time.monotonic() + deadline_s
-    slept = 0.0
-
-    def on_sleep(delay: float) -> None:  # `Retry-After` time is never charged to the seat
-        nonlocal slept
-        slept += delay
-
+    slept: list[float] = []  # `Retry-After` sleeps: never charged to the seat
     for idx in range(cfg["max_turns"]):
         prompt_ids = list(prefix)
         if prev_turn is not None:
             check_prefix_continuity(prev_turn[0], prev_turn[1], prompt_ids)
         left = (None if deadline is None
-                else max(deadline + slept - time.monotonic(), MIN_TIMEOUT_SEC))
+                else max(deadline + sum(slept) - time.monotonic(), MIN_TIMEOUT_SEC))
         gen = await generate(prompt_ids, cfg["sampling"], client=client, timeout_s=left,
-                             on_sleep=on_sleep, **cfg["gen_kw"])
+                             on_sleep=slept.append, **cfg["gen_kw"])
         comp_ids = gen["completion_ids"]
         settled, action_ids, feedback = await _act_turn(
             seat_id, port, token, cfg["parse"](gen["text"], list(comp_ids)))
