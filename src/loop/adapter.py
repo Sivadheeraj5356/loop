@@ -26,17 +26,18 @@ _SEAT_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
 _AUX_RE = re.compile(r"^\$aux:[a-z0-9][a-z0-9_-]{0,47}$")
 _RESERVED = frozenset({"trial.start", "trial.meta", "trial.end"})
 _CREDENTIAL_RE = re.compile(
-    r"(?:^|_)(?:API_KEY|TOKEN|SECRET|SECRET_KEY)$|^(?:OPENAI|ANTHROPIC|GEMINI|COHERE|MISTRAL)_"
-    r"|^AWS_(?:ACCESS_KEY_ID|SECRET_ACCESS_KEY|SESSION_TOKEN)$", re.IGNORECASE,
+    r"(?:^|_)(?:(?:API)?KEY|TOKEN|SECRET|PASSWORD|CREDENTIALS?)(?:_|$)"
+    r"|^(?:OPENAI|ANTHROPIC|GEMINI|COHERE|MISTRAL)_", re.IGNORECASE,
 )
 
 # Stdlib-only child bootstrap (zero `loop` imports): dups fd 1 & redirects stdout->stderr FIRST.
 _BOOTSTRAP = """
 import os, sys
 _fd = os.dup(1); os.dup2(2, 1); sys.stdout = sys.stderr; os.environ["LOOP_PROTO_FD"] = str(_fd)
-import contextlib, importlib, importlib.util, json
+import contextlib, importlib, importlib.util, json, threading
 from pathlib import Path
 _out = os.fdopen(_fd, "w", buffering=1, encoding="utf-8", closefd=False)
+_lock = threading.Lock()
 def _send(m):
     _out.write(json.dumps(m, allow_nan=False, separators=(",", ":")) + "\\n"); _out.flush()
 class AdapterHost:
@@ -44,17 +45,19 @@ class AdapterHost:
     def event(self, kind, data, *, vis="public", seat=None):
         v = list(vis) if isinstance(vis, tuple) else vis
         m = {"op": "event", "vis": v, "kind": kind, "data": data}
-        _send(m if seat is None else {**m, "seat": seat})
+        with _lock: _send(m if seat is None else {**m, "seat": seat})
     def complete(self, seat, request, *, call_id=None):
-        self._n += 1; cid = str(self._n if call_id is None else call_id)
-        _send({"op": "complete", "id": cid, "seat": seat, "request": request})
-        if not (raw := sys.stdin.buffer.readline()): raise RuntimeError("host closed pipe")
+        with _lock:
+            self._n += 1; cid = str(self._n if call_id is None else call_id)
+            _send({"op": "complete", "id": cid, "seat": seat, "request": request})
+            if not (raw := sys.stdin.buffer.readline()): raise RuntimeError("host closed pipe")
         rep = json.loads(raw.decode("utf-8"))
         if rep.get("id") != cid or not rep.get("ok"): raise RuntimeError(rep.get("error", "failed"))
         return rep["response"]
     def outcome(self, status="completed", metrics=None, *, fault=None, reason=""):
-        _send({"op": "outcome", "status": status, "fault": fault,
-               "metrics": {} if metrics is None else metrics, "reason": reason})
+        with _lock:
+            _send({"op": "outcome", "status": status, "fault": fault,
+                   "metrics": {} if metrics is None else metrics, "reason": reason})
 tgt, entry, seed, params = sys.argv[1], sys.argv[2], int(sys.argv[3]), json.loads(sys.argv[4])
 sys.argv = [tgt]
 try:
@@ -147,6 +150,7 @@ async def _run_protocol(proc: Process, trial_dir: Path, complete_fn: CompleteFn 
             metrics, reason = msg.get("metrics", {}), msg.get("reason", "")
             if not isinstance(metrics, dict) or not isinstance(reason, str):
                 raise ValueError("outcome requires dict 'metrics' and str 'reason'")
+            _dumps(metrics)  # rejects overflow floats (e.g. 1e999 -> inf) before sealing
             return Outcome(msg.get("status"), msg.get("fault"), metrics, reason)
         else:
             raise ValueError(f"unknown protocol op: {op!r}")
@@ -204,7 +208,7 @@ async def _execute_child(cmd: list[str], trial_dir: Path, complete_fn: CompleteF
         return Outcome("void", "timeout", reason=f"adapter timed out after {timeout_sec:.3g}s")
     except InfraError as exc:
         return Outcome("error", "infra", reason=f"infra: {exc}")
-    except (UnicodeDecodeError, ValueError) as exc:
+    except (UnicodeDecodeError, ValueError, RecursionError) as exc:
         return Outcome("error", "env", reason=f"protocol error: {exc}")
     finally:
         await _teardown(proc, stderr_task, stop_wait_sec)

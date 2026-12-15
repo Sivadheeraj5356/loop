@@ -75,6 +75,15 @@ FORBIDDEN_KEYS = [
     "SIGNING_SECRET_KEY",
     "api_key",
     "secret_key",
+    "AWS_BEARER_TOKEN_BEDROCK",
+    "AZURE_OPENAI_KEY",
+    "WATSONX_APIKEY",
+    "OPENROUTER_KEY",
+    "LITELLM_MASTER_KEY",
+    "MODAL_TOKEN_ID",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "VERTEXAI_CREDENTIALS",
+    "DB_PASSWORD",
 ]
 
 SAFE_KEYS = {
@@ -648,4 +657,26 @@ async def test_adapted_trial_inspectable_via_cli_lenses(tmp_path: Path) -> None:
     kern = runner.invoke(app, ["inspect", str(trial_dir), "--lens", "kernel", "--json"])
     assert kern.exit_code == 0
     assert "AUX_ONLY_SECRET" in kern.stdout
+
+
+@pytest.mark.parametrize("raw_line", [
+    '{"op":"outcome","status":"completed","metrics":{"x":1e999}}\n',
+    "[" * 5000 + "]" * 5000 + "\n",
+])
+async def test_overflow_outcome_and_deep_nesting_seal_as_env_error(
+    tmp_path: Path, raw_line: str
+) -> None:
+    from loop.adapter import run_adapted_trial
+
+    bad = tmp_path / "bad_proto.py"
+    bad.write_text(
+        f"import os\ndef run(host, params, seed):\n"
+        f"    os.write(int(os.environ['LOOP_PROTO_FD']), {raw_line.encode()!r})\n",
+        encoding="utf-8",
+    )
+    trial_dir = tmp_path / "job-bad" / "trial-000"
+    out = await run_adapted_trial(bad, trial_dir)
+    assert out.status == "error" and out.fault == "env"
+    sealed = read_result(trial_dir)
+    assert sealed is not None and sealed.status == "error" and sealed.fault == "env"
 
