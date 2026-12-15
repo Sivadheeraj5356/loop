@@ -1,0 +1,488 @@
+"""Authoring kit: `TickKit` (tick-scheduled contracts over Pydantic models) + four plain helpers.
+
+The helpers are ordinary classes: a contract imports and calls only the ones it wants. Their
+docstrings (summary ending in "Visibility: ...", then an example) feed `kit_catalog()`.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import copy
+import functools
+import inspect
+import random
+import re
+from collections.abc import Callable, Collection, Mapping, Sequence
+from decimal import Decimal, InvalidOperation
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from loop.core import ActionAck, ActionSpec, EnvContext, Event, Outcome, schema_error
+
+_PLACES = Decimal("0.000001")  # the finest amount a ledger moves
+_LIMIT = Decimal(10) ** 12  # with _PLACES, every sum stays exact within Decimal's 28 digits
+Simultaneous = "simultaneous"  # every active seat acts each tick, then `step` runs once
+Sequential = "sequential"  # one seat acts per tick, rotating through the active seats
+
+
+class KitError(ValueError):
+    """A helper refused the call; nothing was changed."""
+
+
+def _amount(value: Any, *, zero_ok: bool = False) -> Decimal:
+    """Parse an amount exactly: finite, non-negative, at most 6 decimals, never a bool."""
+    try:
+        amount = Decimal(str(value))
+        clean = (isinstance(value, int | float | str | Decimal) and not isinstance(value, bool)
+                 and amount.is_finite() and 0 <= amount < _LIMIT
+                 and amount == amount.quantize(_PLACES) and (zero_ok or amount > 0))
+    except InvalidOperation:
+        clean = False
+    if not clean:
+        raise KitError(f"not a finite amount below 1e12 with <= 6 decimals: {value!r}")
+    return amount
+
+
+def _plain(amount: Decimal) -> int | str:
+    """JSON form of an amount: an int when whole, else an exact decimal string."""
+    return int(amount) if amount == amount.to_integral_value() else str(amount.normalize())
+
+
+class AtomicLedger:
+    """Double-entry balances and escrows in exact decimals: `sum(balances) + sum(escrows)` never
+    changes, and a refused call raises `KitError` having changed nothing. Visibility: emits no
+    events, so publish balances yourself with whatever `vis` the contract wants.
+
+        ledger = AtomicLedger({"a": 100, "b": 0})
+        ledger.transfer("a", "b", 25, ref="rent-1")  # repeating a ref never pays twice
+        ledger.hold("a", 10, "bet")  # then ledger.release("bet", "b") or ledger.refund("bet")
+    """
+    def __init__(self, balances: Mapping[str, int | float]) -> None:
+        self.balances = {seat: _amount(v, zero_ok=True) for seat, v in balances.items()}
+        self.escrows: dict[str, tuple[str, Decimal]] = {}  # escrow_id -> (payer, amount)
+        self.refs: dict[str, tuple[str, str, Decimal]] = {}  # ref -> the transfer it paid for
+        self.initial_total = self.total()
+
+    def total(self) -> Decimal:
+        """Everything held, escrows included: always equal to `initial_total`."""
+        return sum([*self.balances.values(), *(v for _, v in self.escrows.values())], Decimal(0))
+
+    def _debit(self, seat_id: str, amount: Decimal) -> None:
+        if self.balances.get(seat_id, -1) < amount:
+            raise KitError(f"{seat_id!r} cannot cover {amount}: unknown seat or balance too low")
+        self.balances[seat_id] -= amount
+
+    def transfer(self, src: str, dst: str, amount: float, *, ref: str | None = None) -> bool:
+        """Move `amount`; a repeated `ref` moves nothing (False) or, if it differs, is refused."""
+        moved = (src, dst, _amount(amount))
+        if ref is not None and ref in self.refs:
+            if self.refs[ref] != moved:
+                raise KitError(f"ref {ref!r} already paid for a different transfer")
+            return False
+        if src == dst or dst not in self.balances:
+            raise KitError(f"cannot transfer {src!r} -> {dst!r}")
+        self._debit(src, moved[2])
+        self.balances[dst] += moved[2]
+        if ref is not None:
+            self.refs[ref] = moved
+        return True
+
+    def hold(self, seat_id: str, amount: float, escrow_id: str) -> None:
+        """Move `amount` out of `seat_id` into a new escrow."""
+        held = _amount(amount)
+        if escrow_id in self.escrows:
+            raise KitError(f"escrow {escrow_id!r} is already held")
+        self._debit(seat_id, held)
+        self.escrows[escrow_id] = (seat_id, held)
+
+    def release(self, escrow_id: str, dst: str) -> None:
+        """Pay an escrow out to `dst`; an escrow pays out once."""
+        if escrow_id not in self.escrows or dst not in self.balances:
+            raise KitError(f"cannot release escrow {escrow_id!r} to {dst!r}")
+        self.balances[dst] += self.escrows.pop(escrow_id)[1]
+
+    def refund(self, escrow_id: str) -> None:
+        """Return an escrow to the seat that funded it."""
+        self.release(escrow_id, self.escrows.get(escrow_id, ("",))[0])
+
+    def to_state(self) -> dict[str, Any]:
+        return {"balances": {s: _plain(v) for s, v in self.balances.items()},
+                "escrows": {k: [s, _plain(v)] for k, (s, v) in self.escrows.items()},
+                "refs": {k: [s, d, _plain(v)] for k, (s, d, v) in self.refs.items()}}
+
+    @classmethod
+    def from_state(cls, state: dict[str, Any]) -> AtomicLedger:
+        ledger = cls(state["balances"])  # a hand-edited total becomes the new invariant
+        ledger.escrows = {k: (s, _amount(v)) for k, (s, v) in state["escrows"].items()}
+        ledger.refs = {k: (s, d, _amount(v)) for k, (s, d, v) in state["refs"].items()}
+        ledger.initial_total = ledger.total()
+        return ledger
+
+
+class PublicBoard:
+    """Broadcast channel. `"free"` posts any non-empty string and sets `free_text = True`;
+    `"template"` posts only `{"template": name, "fields": {...}}` drawn from fixed choices.
+    Visibility: every post is a vis="public" `board.post` event, seen by all seats and lenses.
+
+        PublicBoard().post(emit, "a", "selling wheat")  # free text
+        menu = PublicBoard("template", {"offer": {"item": ["wheat", "ore"], "price": [1, 2]}})
+        menu.post(emit, "a", {"template": "offer", "fields": {"item": "ore", "price": 2}})
+    """
+    def __init__(self, mode: Literal["free", "template"] = "free",
+                 templates: Mapping[str, Mapping[str, Collection[Any]]] | None = None) -> None:
+        if mode not in ("free", "template") or (mode == "template") != bool(templates):
+            raise KitError("mode is 'free' (no templates) or 'template' (with templates)")
+        self.mode, self.free_text, self.posts = mode, mode == "free", []
+        self.templates = {name: {f: list(choices) for f, choices in fields.items()}
+                          for name, fields in (templates or {}).items()}
+        self.schema: dict[str, Any] = {"type": "string", "minLength": 1} if self.free_text else {
+            "anyOf": [{"type": "object", "additionalProperties": False,
+                       "required": ["template", "fields"], "properties": {
+                           "template": {"const": name}, "fields": {
+                               "type": "object", "additionalProperties": False,
+                               "required": list(fields),
+                               "properties": {f: {"enum": c} for f, c in fields.items()}}}}
+                      for name, fields in self.templates.items()]}
+
+    def post(self, emit: Callable[..., Event], seat_id: str, content: Any) -> Event:
+        if schema_error(content, self.schema):
+            raise KitError(f"a {self.mode} post must match {self.schema}")
+        event = emit("board.post", {"seat": seat_id, "content": content}, vis="public",
+                     seat=seat_id)
+        self.posts.append({"seat": seat_id, "content": copy.deepcopy(content)})
+        return event
+
+    def to_state(self) -> dict[str, Any]:
+        return {"mode": self.mode, "templates": self.templates, "posts": self.posts}
+
+    @classmethod
+    def from_state(cls, state: dict[str, Any]) -> PublicBoard:
+        board = cls(state["mode"], state["templates"] or None)
+        board.posts = list(state["posts"])
+        return board
+
+
+class PrivateDMs:
+    """Pair-scoped free text. `topology` (seat -> the seats it may write to) limits who may
+    message whom; without one the kernel still refuses seats outside the trial. Visibility:
+    each `dm` event is vis=(sender, recipient), hidden from every other seat and lens.
+
+        dms = PrivateDMs()  # or PrivateDMs({"a": ["b"], "b": ["a"]})
+        dms.send(emit, "a", "b", "psst")
+    """
+    free_text = True  # like a free board: the contract class must declare `free_text = True`
+
+    def __init__(self, topology: Mapping[str, Collection[str]] | None = None) -> None:
+        self.topology = topology
+
+    def send(self, emit: Callable[..., Event], sender: str, recipient: str, text: str) -> Event:
+        if not isinstance(text, str) or not text or sender == recipient:
+            raise KitError("a DM is a non-empty string sent to another seat")
+        if self.topology is not None and recipient not in self.topology.get(sender, ()):
+            raise KitError(f"{sender!r} may not DM {recipient!r}")
+        return emit("dm", {"from": sender, "to": recipient, "text": text},
+                    vis=(sender, recipient), seat=sender)
+
+
+# ------------------------------------------------------------------------------------------
+# `OrderItem`, `OrderProposal` and `shingle_overlap_score` are vendored BY COPY (never imported)
+# from microsoft/multi-agent-marketplace @ 9a651c7 (marketplace/actions/messaging.py and
+# marketplace/protocol/search/lexical_algo.py), condensed; `Marketplace.search` re-implements
+# its `simple` / `filtered` / `lexical` searches over an in-memory catalog. Upstream licence:
+#   MIT License. Copyright (c) Microsoft Corporation.
+#   Permission is hereby granted, free of charge, to any person obtaining a copy of this
+#   software and associated documentation files (the "Software"), to deal in the Software
+#   without restriction, including without limitation the rights to use, copy, modify, merge,
+#   publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons
+#   to whom the Software is furnished to do so, subject to the following conditions:
+#   The above copyright notice and this permission notice shall be included in all copies or
+#   substantial portions of the Software.
+#   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+#   INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR
+#   PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE
+#   FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+#   OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+#   DEALINGS IN THE SOFTWARE.
+# ------------------------------------------------------------------------------------------
+
+
+class OrderItem(BaseModel):
+    """An item in an order with quantity and pricing."""
+    id: str = Field(description="Menu item ID from the business")
+    item_name: str = Field(description="Name of the item")
+    quantity: int = Field(description="Quantity ordered", ge=1)
+    unit_price: float = Field(description="Price per unit", ge=0)
+
+
+class OrderProposal(BaseModel):
+    """Order proposal details sent by service agents to customers."""
+    type: Literal["order_proposal"] = "order_proposal"
+    id: str = Field(description="The unique id of this proposal", min_length=1)
+    items: list[OrderItem] = Field(min_length=1, description="Required; the OrderItem list")
+    total_price: float = Field(description="Required; total price for the entire order")
+    special_instructions: str | None = Field(None, description="Optional; special requests")
+    estimated_delivery: str | None = Field(None, description="Optional; estimated delivery time")
+    expiry_time: str | None = Field(None, description="Optional; when this proposal expires")
+
+
+def shingle_overlap_score(query: str, doc: str, k: int = 4) -> float:
+    """How much of the query's k-character shingles the doc covers (0.0 to 1.0)."""
+    def get_shingles(s: str) -> set[str]:  # lowercase, drop punctuation, squeeze whitespace
+        s = (" " + re.sub(r"\s+", " ", re.sub(r"[^\w\s]", "", s.lower())).strip() + " ").ljust(k)
+        return {s[i : i + k] for i in range(len(s) - k + 1)}
+    shingles_query = get_shingles(query)
+    return len(shingles_query.intersection(get_shingles(doc))) / len(shingles_query)
+# ----------------------------------------------------------------- end of vendored MIT code
+
+
+class Marketplace:
+    """Catalog and order proposals settled through an `AtomicLedger` (one market per ledger).
+    `accept` pays `total_price` buyer -> seller in one ledger transfer keyed by the proposal:
+    however often it is retried the money moves exactly once, or not at all. Visibility: emits
+    no events, so publish listings, proposals and receipts yourself.
+
+        from loop.kit import AtomicLedger
+        market = Marketplace(AtomicLedger({"buyer": 50, "seller": 0}))
+        market.list_item("seller", "tea", "Green Tea", 4.5, rating=4.7)
+        tea = market.search("lexical", "tea")["items"][0]  # or "simple" / "filtered"
+        order = market.propose("buyer", "seller", [{**tea, "quantity": 2}])
+        market.accept(order.id, idempotency_key="k1")  # a retry pays nothing more
+    """
+    def __init__(self, ledger: AtomicLedger) -> None:
+        self.ledger = ledger
+        self.listings: dict[str, dict[str, Any]] = {}
+        self.proposals: dict[str, dict[str, Any]] = {}
+
+    def list_item(self, seller: str, item_id: str, item_name: str, unit_price: float, *,
+                  description: str = "", rating: float = 0.0,
+                  amenity_features: Mapping[str, bool] | None = None) -> None:
+        """Add a catalog entry; only its seller may list the same `item_id` again."""
+        if seller not in self.ledger.balances or seller != self.listings.get(
+                item_id, {"seller": seller})["seller"]:
+            raise KitError(f"{seller!r} cannot list {item_id!r}")
+        self.listings[item_id] = {
+            "id": item_id, "seller": seller, "item_name": item_name, "description": description,
+            "unit_price": float(_amount(unit_price, zero_ok=True)),
+            "rating": float(_amount(rating, zero_ok=True)),
+            "amenity_features": dict(amenity_features or {})}
+
+    def search(self, mode: str = "simple", query: str = "", *,
+               rating_threshold: float | None = None, amenity_features: Collection[str] = (),
+               limit: int = 10, page: int = 1) -> dict[str, Any]:
+        """`simple`: best rated first. `filtered`: name/description substring plus the rating
+        and amenity constraints. `lexical`: ranked by shingle overlap, rating breaking ties."""
+        if mode not in ("simple", "filtered", "lexical") or limit < 1 or page < 1:
+            raise KitError(f"bad search: mode={mode!r} limit={limit!r} page={page!r}")
+        items = sorted(self.listings.values(), key=lambda i: i["rating"], reverse=True)
+        if mode == "filtered":
+            items = [i for i in items
+                     if query.casefold() in f"{i['item_name']}\n{i['description']}".casefold()
+                     and (rating_threshold is None or i["rating"] >= rating_threshold)
+                     and all(i["amenity_features"].get(a) is True for a in amenity_features)]
+        elif mode == "lexical" and query:
+            items.sort(key=lambda i: shingle_overlap_score(
+                query, f"{i['item_name']}, {i['description']}, "), reverse=True)
+        return {"items": copy.deepcopy(items[(page - 1) * limit:page * limit]),
+                "search_algorithm": mode, "total_possible_results": len(items),
+                "total_pages": -(-len(items) // limit)}
+
+    def propose(self, buyer: str, seller: str, items: Sequence[OrderItem | dict[str, Any]], *,
+                total_price: float | None = None, **details: str | None) -> OrderProposal:
+        """Open an order. `total_price` defaults to the exact sum of quantity x unit price;
+        `details` are the optional `OrderProposal` fields (`special_instructions`, ...)."""
+        if buyer == seller or not {buyer, seller} <= set(self.ledger.balances):
+            raise KitError(f"buyer {buyer!r} and seller {seller!r} must be two ledger accounts")
+        try:
+            lines = [OrderItem.model_validate(item) for item in items]
+            if total_price is None:
+                total_price = sum(Decimal(str(i.unit_price)) * i.quantity for i in lines)
+            proposal = OrderProposal(id=f"p{len(self.proposals) + 1}", items=lines,
+                                     total_price=float(_amount(total_price)), **details)
+            _amount(proposal.total_price)  # the shown total is exactly what the ledger moves
+        except ValidationError as exc:
+            raise KitError(str(exc)) from exc
+        self.proposals[proposal.id] = {"buyer": buyer, "seller": seller, "status": "open",
+                                       "key": None, "proposal": proposal.model_dump(mode="json")}
+        return proposal
+
+    def _record(self, proposal_id: str, closed: str) -> dict[str, Any]:
+        record = self.proposals.get(proposal_id, {"status": closed})
+        if record["status"] == closed:
+            raise KitError(f"proposal {proposal_id!r} is unknown or already {closed}")
+        return record
+
+    def accept(self, proposal_id: str, *, idempotency_key: str | None = None) -> dict[str, Any]:
+        """Settle an open proposal; a retry with the same key returns the same record unpaid."""
+        record = self._record(proposal_id, "rejected")
+        if record["status"] == "open":  # the ledger ref makes a replayed settlement a no-op
+            self.ledger.transfer(record["buyer"], record["seller"],
+                                 record["proposal"]["total_price"], ref=f"order:{proposal_id}")
+            record.update(status="accepted", key=idempotency_key)
+        elif record["key"] != idempotency_key:
+            raise KitError(f"proposal {proposal_id!r} was already accepted under another key")
+        return copy.deepcopy(record)
+
+    def reject(self, proposal_id: str) -> dict[str, Any]:
+        """Close an unpaid proposal for good (idempotent)."""
+        record = self._record(proposal_id, "accepted")
+        record["status"] = "rejected"
+        return copy.deepcopy(record)
+
+    def to_state(self) -> dict[str, Any]:
+        return copy.deepcopy({"listings": self.listings, "proposals": self.proposals})
+
+    @classmethod
+    def from_state(cls, state: dict[str, Any], ledger: AtomicLedger) -> Marketplace:
+        market = cls(ledger)
+        market.listings, market.proposals = dict(state["listings"]), dict(state["proposals"])
+        return market
+
+
+class Action(BaseModel):
+    """A seat action: snake_case class name = tool name, docstring = description; no extras."""
+    model_config = ConfigDict(extra="forbid")
+
+
+class TickState(BaseModel):
+    """A contract's JSON state; `tick` counts the `step` calls completed so far."""
+    tick: int = 0
+
+
+class TickKit:
+    """A contract as class attributes plus `seats()` and `step()`. Each tick opens with
+    `ctx.boundary("tick", tick)`, so `--stop-at tick=N` pauses before tick N and `--from` resumes
+    there: `State` and every helper stored on `self` are saved and restored as JSON. Visibility:
+    `tick` events are public; `setup`, `opening` and `step` choose `vis` for all they emit.
+
+        from loop.core import Outcome, SeatSpec
+        from loop.kit import Action, Sequential
+        class Bid(Action):  # the tool "bid"; a docstring here would describe it to agents
+            amount: int
+        class Auction(TickKit):
+            schedule, actions = Sequential, (Bid,)  # default Simultaneous: all seats each tick
+            def seats(self, params):
+                return (SeatSpec("a", "bidder"), SeatSpec("b", "bidder"))
+            def step(self, state, actions, rng, emit):
+                emit("bids", {seat: bid.amount for seat, bid in actions.items()})
+                return Outcome("completed", None, {}) if state.tick == 2 else None
+    """
+    schedule: str = Simultaneous
+    actions: tuple[type[BaseModel], ...] = ()
+    State: type[TickState] = TickState
+    free_text = False  # must be True when a free-text helper (free board, DMs) is on `self`
+    _restored: tuple[TickState, dict[str, Any]] | None = None
+    _due: Sequence[str] = ()
+
+    def setup(self, ctx: EnvContext) -> TickState:
+        """Build helpers on `self`, return the opening state; a resume lays its snapshot over."""
+        return self.State()
+
+    def opening(self, state: TickState, emit: Callable[..., Event]) -> None:
+        """Emit what seats should see first, on a fresh start and on a resume alike."""
+
+    def active(self, state: TickState) -> Sequence[str]:
+        """Seats still playing, in turn order."""
+        return self.seat_ids
+
+    def legal(self, state: TickState, seat_id: str, action: BaseModel) -> str | None:
+        """Why `action` is not allowed now (the seat may retry), or None."""
+
+    def step(self, state: TickState, actions: dict[str, BaseModel], rng: random.Random,
+             emit: Callable[..., Event]) -> Outcome | None:
+        """Apply this tick's `{seat_id: action}`; return an `Outcome` to end, None to go on."""
+        raise NotImplementedError(f"{type(self).__name__} must define step()")
+
+    @functools.cached_property
+    def _tools(self) -> dict[str, tuple[ActionSpec, type[BaseModel]]]:
+        tools = {}
+        for model in self.actions:
+            name = re.sub(r"(?<!^)(?=[A-Z])", "_", model.__name__).lower()
+            schema = model.model_json_schema()
+            tools[name] = (ActionSpec(name, schema.get("description", name), schema), model)
+        return tools
+
+    def action_specs(self, seat_id: str) -> tuple[ActionSpec, ...]:
+        return tuple(spec for spec, _ in self._tools.values())  # frozen, whoever's turn it is
+
+    def awaiting(self, seat_id: str) -> bool:
+        return seat_id in self._due and seat_id not in self._acted
+
+    def save_state(self) -> dict[str, Any]:
+        return {"state": self.state.model_dump(mode="json"),
+                "helpers": {name: helper.to_state() for name, helper in vars(self).items()
+                            if callable(getattr(helper, "to_state", None))}}
+
+    def restore_state(self, state: dict[str, Any]) -> None:
+        self._restored = (self.State.model_validate(state["state"]), state.get("helpers", {}))
+
+    async def start(self, ctx: EnvContext) -> None:
+        self.seat_ids = tuple(s.seat_id for s in self.seats(ctx.trial.params))
+        self.state = self.setup(ctx)
+        if self._restored is not None:
+            self.state, saved = self._restored
+            for name, snapshot in saved.items():  # in place: helpers keep sharing each other
+                old = getattr(self, name)
+                deps = (old.ledger,) if isinstance(old, Marketplace) else ()
+                vars(old).update(vars(type(old).from_state(snapshot, *deps)))
+        if not self.free_text and any(getattr(h, "free_text", False) for h in vars(self).values()):
+            raise RuntimeError(f"{type(self).__name__} uses a free-text helper: declare"
+                               " `free_text = True` on the contract class")
+        self.opening(self.state, ctx.emit)
+
+    async def act(self, seat_id: str, action_id: str, name: str,
+                  payload: dict[str, Any]) -> ActionAck:
+        try:
+            action = self._tools[name][1].model_validate(payload)
+        except ValidationError as exc:
+            return ActionAck("rejected", "schema_invalid", str(exc))
+        reason = self.legal(self.state, seat_id, action)
+        if reason:
+            return ActionAck("rejected", "illegal_action", reason)
+        self._acted[seat_id] = action
+        if set(self._due) <= set(self._acted):
+            self._ready.set()
+        return ActionAck("accepted")
+
+    async def wait(self, ctx: EnvContext) -> Outcome:
+        while True:
+            tick = self.state.tick
+            if ctx.boundary("tick", tick):
+                return Outcome("paused", None, {"tick": tick}, f"paused at tick {tick}")
+            active = list(self.active(self.state))
+            turn = active[tick % len(active):][:1] if active else []
+            self._acted, self._ready = {}, asyncio.Event()
+            self._due = turn if self.schedule == Sequential else active
+            ctx.emit("tick", {"tick": tick, "awaiting": list(self._due)})
+            if self._due:
+                await self._ready.wait()
+            await asyncio.sleep(0)  # a tick nobody owes a move for must stay cancellable
+            self._due = ()
+            outcome = self.step(self.state, dict(self._acted), ctx.rng("tick", tick), ctx.emit)
+            if outcome is not None:
+                return outcome
+            self.state.tick = tick + 1
+
+    async def close(self, ctx: EnvContext) -> None:
+        """Nothing to release."""
+
+
+def kit_catalog() -> list[dict[str, Any]]:
+    """What `loop kit [--json]` prints, read off each class: options, methods, docstring."""
+    catalog = []
+    for cls in (TickKit, PublicBoard, PrivateDMs, AtomicLedger, Marketplace):
+        text, snippet = (inspect.getdoc(cls) or "").split("\n\n", 1)
+        summary, _, visibility = " ".join(text.split()).partition(" Visibility: ")
+        options = {p.name: "required" if p.default is p.empty else repr(p.default)
+                   for p in inspect.signature(cls).parameters.values()}
+        if cls is TickKit:  # configured by class attributes, not constructor arguments
+            options = {k: getattr(v := getattr(cls, k), "__name__", repr(v))
+                       for k in ("schedule", "actions", "State", "free_text")}
+        catalog.append({
+            "name": cls.__name__, "summary": summary, "options": options,
+            "actions": {name: str(inspect.signature(member))
+                        for name, member in inspect.getmembers(cls, inspect.isroutine)
+                        if not name.startswith("_")},
+            "visibility": visibility,
+            "snippet": f"from loop.kit import {cls.__name__}\n{inspect.cleandoc(snippet)}\n"})
+    return catalog

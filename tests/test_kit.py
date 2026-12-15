@@ -29,8 +29,9 @@ from typing import Any
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
-from pydantic import BaseModel, Field
+from pydantic import Field
 
+from loop import kit
 from loop.core import (
     ActionAck,
     ActionPort,
@@ -46,14 +47,6 @@ from loop.core import (
     run_trial,
     schema_error,
 )
-
-try:
-    from loop import kit
-except ImportError:  # red: the module-level contracts still define, every test fails on use
-    kit = SimpleNamespace(Action=BaseModel, TickState=BaseModel, TickKit=object,
-                          Simultaneous=None, Sequential=None)
-
-pytestmark = pytest.mark.xfail(strict=True, reason="S6a red")
 
 KIT_PATH = Path(__file__).resolve().parents[1] / "src" / "loop" / "kit.py"
 SEATS = ("a", "b", "c")
@@ -83,7 +76,7 @@ def _ledger_totals(state: dict[str, Any]) -> tuple[dict[str, Fraction], Fraction
     """Balances and the grand total, recomputed from the serialized bytes alone."""
     state = json.loads(json.dumps(state, allow_nan=False))
     balances = {s: _frac(v) for s, v in state["balances"].items()}
-    held = sum((_frac(e["amount"]) for e in state["escrows"].values()), Fraction(0))
+    held = sum((_frac(amount) for _, amount in state["escrows"].values()), Fraction(0))
     return balances, sum(balances.values(), Fraction(0)) + held
 
 
@@ -822,7 +815,7 @@ async def test_helpers_on_the_contract_survive_pause_and_resume() -> None:
     assert set(snapshot["helpers"]) == {"ledger", "market", "board"}
     assert snapshot["helpers"]["ledger"] == json.loads(json.dumps(env.ledger.to_state()))
     assert len(snapshot["helpers"]["board"]["posts"]) == 3
-    assert snapshot["helpers"]["ledger"]["balances"] != dict.fromkeys(SEATS, 20)
+    assert set(snapshot["helpers"]["ledger"]["refs"]) == {"tick-0", "tick-1", "tick-2"}
 
     resumed_env = contract()
     resumed = await run_trial(resumed_env, _trial(), RANDOM, initial_state=snapshot)
