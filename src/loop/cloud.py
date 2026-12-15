@@ -19,6 +19,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
+from loop import __version__
 from loop.core import InfraError, Outcome, Trial
 from loop.store import log_line, read_result, write_result
 
@@ -142,7 +143,7 @@ def _worker_env() -> dict[str, str]:  # LLM keys + MCP vars only; never control-
 def _remote_script(fetch: str = "", push: str = "") -> str:
     """Unpack the bundle, run the trial, then tar the trial dir even if the run failed."""
     run = shlex.join(worker_command(f"{REMOTE_ROOT}/{SPEC_FILE}", f"{REMOTE_ROOT}/trial"))
-    pip = shlex.join(shlex.split(_setting("LOOP_WORKER_PIP", "loops-cli")))
+    pip = shlex.join(shlex.split(_setting("LOOP_WORKER_PIP", f"loops-cli=={__version__}")))
     setup = [f"mkdir -p {REMOTE_ROOT}", fetch, f"tar xzf {REMOTE_BUNDLE} -C {REMOTE_ROOT}",
              f"(command -v loop >/dev/null || pip install -q {pip})",
              f"cd {REMOTE_ROOT}"]
@@ -192,7 +193,8 @@ async def _run_daytona(bundle: dict[str, Any], out_dir: Path) -> None:
 
 
 async def _run_modal(bundle: dict[str, Any], out_dir: Path) -> None:
-    modal, pkgs = _sdk("modal"), shlex.split(_setting("LOOP_WORKER_PIP", "loops-cli"))
+    modal = _sdk("modal")
+    pkgs = shlex.split(_setting("LOOP_WORKER_PIP", f"loops-cli=={__version__}"))
     sandbox = await asyncio.to_thread(
         modal.Sandbox.create, app=modal.App.lookup("loop-cloud", create_if_missing=True),
         image=modal.Image.debian_slim().pip_install(*pkgs),

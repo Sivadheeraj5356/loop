@@ -625,3 +625,45 @@ def test_view_and_export_refuse_the_kernel_lens_and_keep_canaries_private(tmp_pa
         assert canary["seat_0"] not in public and canary["seat_1"] not in public
         own = _ok(tmp_path, *command, "latest", "--lens", "seat:seat_0").stdout
         assert canary["seat_0"] in own and canary["seat_1"] not in own
+
+
+def test_view_and_export_refuse_writing_into_target_job_from_other_cwd(tmp_path: Path) -> None:
+    _ok(tmp_path, "run", str(SEALED_BID), *RANDOM, "--seed", "1", "--quiet")
+    (job,) = _jobs(tmp_path)
+    other = tmp_path / "subdir"
+    other.mkdir()
+    target_out = job / "trial-000" / "oops.html"
+    for cmd in (("view", str(job), "-o", str(target_out)),
+                ("export", "atif", str(job / "trial-000"), "-o", str(target_out))):
+        proc = _loop(other, *cmd)
+        _clean_failure(proc, "sealed")
+        assert not target_out.exists()
+
+
+def test_human_seat_exits_promptly_on_timeout_with_open_stdin_and_ignores_blank_enter(
+    tmp_path: Path,
+) -> None:
+    # 1. Open stdin + short timeout must NOT hang in ThreadPoolExecutor shutdown
+    proc = subprocess.Popen(
+        [str(LOOP), "run", str(SEALED_BID), "-s", "1@human", "-s", "1@policy:random",
+         "--limit", "trial_timeout_sec=0.25", "--seed", "1"],
+        cwd=tmp_path, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        proc.wait(timeout=5.0)
+    finally:
+        if proc.stdin:
+            proc.stdin.close()
+        if proc.poll() is None:
+            proc.kill()
+    (job,) = _jobs(tmp_path)
+    assert (job / "result.json").is_file()
+    assert _result(job / "trial-000")["status"] == "void"
+
+    # 2. Accidental blank Enter re-prompts instead of voiding the trial
+    ok = _loop(tmp_path, "run", str(SEALED_BID), "-s", "1@human", "-s", "1@policy:random",
+               "--seed", "2", stdin="\n\n{\"amount\": 41}\n")
+    assert ok.returncode == 0, ok.stderr
+    job2 = _jobs(tmp_path)[-1]
+    assert _result(job2 / "trial-000")["status"] == "completed"

@@ -119,15 +119,18 @@ def find_run(runs: Path, target: str) -> Path:
 def trial_dirs(target: Path) -> tuple[str, list[Path]]:
     """(job id, trial dirs) for a job directory or a single trial directory."""
     target = Path(target).resolve()
-    if (target / EVENTS_FILE).is_file():
+    if (target / EVENTS_FILE).is_file() or (
+            (target / RESULT_FILE).is_file() and not (target / "config.json").is_file()):
         return target.parent.name, [target]
-    return target.name, sorted(p.parent for p in target.glob(f"*/{EVENTS_FILE}"))
+    found = {p.parent for p in target.glob(f"*/{EVENTS_FILE}")} | {
+        p.parent for p in target.glob(f"*/{RESULT_FILE}")}
+    return target.name, sorted(found)
 
 
 def trial_view(trial_dir: Path, lens: str) -> dict[str, Any]:
     """One trial as seen through `lens`. Seat call logs appear only to that seat or kernel,
     and only the kernel lens sees the raw log and the unprojected outcome."""
-    events = read_events(trial_dir / EVENTS_FILE)
+    events = read_events(trial_dir / EVENTS_FILE) if (trial_dir / EVENTS_FILE).is_file() else []
     if lens != "kernel":
         events = redact(events, lens)
     calls = {p.parent.name: read_jsonl(p) for p in sorted(trial_dir.glob("seats/*/calls.jsonl"))

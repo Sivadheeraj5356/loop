@@ -119,8 +119,8 @@ def _scrub(obj: Any) -> Any:
 def _view(trial_dir: Path, lens: str) -> tuple[list[Event], dict[str, Any] | None]:
     """The trial's events through `lens` and its outcome's public projection (if sealed)."""
     outcome = read_result(trial_dir)
-    events = [dataclasses.replace(e, data=_scrub(e.data))
-              for e in redact(read_events(trial_dir / EVENTS_FILE), lens)]
+    raw = read_events(trial_dir / EVENTS_FILE) if (trial_dir / EVENTS_FILE).is_file() else []
+    events = [dataclasses.replace(e, data=_scrub(e.data)) for e in redact(raw, lens)]
     return events, None if outcome is None else _scrub(outcome.public())
 
 
@@ -275,11 +275,11 @@ def render_html(target: Path, lens: str = "public") -> str:
         data=_inert_json({"job_id": job_id, "lens": lens, "trials": trials}))
 
 
-def write_out(text: str, output: Path | None, sealed: Path) -> None:
-    """Print an export, or write it to `output`: never inside the `sealed` runs directory."""
+def write_out(text: str, output: Path | None, *sealed: Path) -> None:
+    """Print an export, or write it to `output`: never inside any `sealed` run directory."""
     if output is None:
         print(text)
-    elif output.resolve().is_relative_to(sealed.resolve()):
-        raise ValueError(f"refusing to write {output} inside ./{sealed}/: runs stay sealed")
+    elif any(output.resolve().is_relative_to(s.resolve()) for s in sealed):
+        raise ValueError(f"refusing to write {output} inside sealed runs directory")
     else:
         output.write_text(text + "\n", encoding="utf-8")

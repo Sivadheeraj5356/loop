@@ -8,6 +8,7 @@ import importlib.util
 import json
 import os
 import re
+import select
 import sys
 import textwrap
 import tomllib
@@ -60,8 +61,7 @@ class Contract(TickKit):
         return Outcome("completed", None, {"pot": pot}) if state.tick == 2 else None
 '''}
 
-app = typer.Typer(add_completion=False, no_args_is_help=True,
-                  help="Run and inspect multi-agent economic contracts.")
+app = typer.Typer(add_completion=False, no_args_is_help=True, help="Run multi-agent contracts.")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -137,16 +137,35 @@ def _parse_limits(pairs: list[str]) -> dict[str, Any]:
     limits: dict[str, Any] = {}
     for pair in pairs:
         key, _, value = pair.partition("=")
-        if key not in LIMITS or not value:
-            raise _fail(f"bad --limit {pair!r}; expected one of {sorted(LIMITS)} as k=v")
-        limits[key] = LIMITS[key](value)
+        try:
+            limits[key] = LIMITS[key](value)
+        except (KeyError, ValueError) as exc:
+            raise _fail(f"bad --limit {pair!r}; expected one of {sorted(LIMITS)} as k=v") from exc
     return limits
 
 
+async def _readline() -> str:
+    try:
+        fd = sys.stdin.fileno()
+    except (AttributeError, OSError):
+        return next((ln for raw in iter(sys.stdin.readline, "") if (ln := raw.strip())), "")
+    while True:
+        buf = bytearray()
+        while not buf.endswith(b"\n"):
+            while not select.select([fd], [], [], 0.0)[0]:
+                await asyncio.sleep(0.05)
+            if not (ch := os.read(fd, 1)):
+                break
+            buf += ch
+        if not buf:
+            return ""
+        if line := buf.decode(sys.stdin.encoding or "utf-8", "replace").strip():
+            return line
+
+
 async def _human_seat(seat_id: str, port: Any, _rng: Any) -> None:
-    """`human`: play a seat at the terminal; answer with JSON, or `<tool> <json>`; EOF leaves."""
-    specs = {spec.name: spec for spec in port.action_specs(seat_id)}
-    cursor = 0
+    """`human`: play a seat at the terminal; JSON or `<tool> <json>`; Ctrl-D (EOF) leaves."""
+    specs, cursor = {spec.name: spec for spec in port.action_specs(seat_id)}, 0
     while True:
         obs = await port.observe(seat_id, cursor, OBSERVE_SEC)
         cursor = obs.cursor
@@ -157,26 +176,24 @@ async def _human_seat(seat_id: str, port: Any, _rng: Any) -> None:
         if not obs.action_token:
             continue
         for spec in specs.values():
-            schema = json.dumps(spec.json_schema, sort_keys=True)
-            typer.echo(f"[{seat_id}] tool {spec.name}: {spec.description} {schema}")
+            typer.echo(f"[{seat_id}] tool {spec.name}: {spec.description} "
+                       f"{json.dumps(spec.json_schema, sort_keys=True)}")
         typer.echo(f"[{seat_id}] your move ({' | '.join(specs)}):")
-        line = (await asyncio.to_thread(sys.stdin.readline)).strip()
-        if not line:  # EOF (or a blank line): the kernel voids a trial this seat still owes
+        if not (line := await _readline()):
             return
         name, _, raw = line.partition(" ")
         if name not in specs:
             name, raw = next(iter(specs)) if len(specs) == 1 else name, line
         try:
             ack = await port.act(seat_id, obs.action_token, name, json.loads(raw))
-            problem = "" if ack.status == "accepted" else f"{ack.code} {ack.reason or ''}"
+            err = "" if ack.status == "accepted" else f"{ack.code} {ack.reason or ''}".rstrip()
         except ValueError as exc:
-            problem = f"not JSON ({exc})"
-        if problem:
-            typer.echo(f"[{seat_id}] rejected: {problem.rstrip()}; try again")
+            err = f"not JSON ({exc})"
+        if err:
+            typer.echo(f"[{seat_id}] rejected: {err}; try again")
 
 
-def _runner(agent: str, trial_dir: Path, opts: RunOpts, env_cls: type,
-            bridge: Any = None) -> SeatRunner:
+def _runner(agent: str, tdir: Path, opts: RunOpts, env_cls: type, bridge: Any = None) -> SeatRunner:
     """Resolve a seat: policy:random, human, py:<mod>:<fn>, exec:/harbor: (MCP) or an LLM."""
     if agent in ("policy:random", "human"):
         return random_seat if agent == "policy:random" else _human_seat
@@ -188,11 +205,11 @@ def _runner(agent: str, trial_dir: Path, opts: RunOpts, env_cls: type,
             return getattr(importlib.import_module(module), attr)
         if agent.startswith(("exec:", "harbor:")):
             from loop.harbor import make_seat
-            return make_seat(agent, bridge, trial_dir=trial_dir,
+            return make_seat(agent, bridge, trial_dir=tdir,
                              free_text_contract=bool(getattr(env_cls, "free_text", False)),
                              unsafe_host_seats=opts.unsafe_host_seats)
         from loop.llm import make_llm_seat  # lazy: pulls in httpx (and litellm on use)
-        return make_llm_seat(agent, trial_dir=trial_dir, max_turns=opts.limits.get("max_turns", 8))
+        return make_llm_seat(agent, trial_dir=tdir, max_turns=opts.limits.get("max_turns", 8))
     except (ImportError, AttributeError, ValueError, TypeError) as exc:
         raise _fail(f"unknown seat agent {agent!r}: {exc}") from exc
 
@@ -223,9 +240,9 @@ def _swap_pairs(trials: list[Trial], swap: str) -> list[Trial]:
 
 
 def _plan_trials(env_cls: type, seat_flags: list[str], n: int, seed: int | None,
-                 from_state: Path | None, swap: str | None,
-                 ) -> tuple[str, list[Trial], dict[str, Any] | None]:
+                 from_state: Path | None, swap: str | None) -> tuple[str, list[Trial], Any]:
     name, params, initial, from_ref = getattr(env_cls, "name", env_cls.__name__), {}, None, None
+    base_seed = 0 if seed is None else seed
     if from_state is not None:
         try:
             saved = store.read_state(from_state)
@@ -235,16 +252,12 @@ def _plan_trials(env_cls: type, seat_flags: list[str], n: int, seed: int | None,
             raise _fail(f"state contract {saved['contract']!r} does not match {name!r}")
         params, initial, from_ref = saved["params"], saved["env_state"], str(from_state)
         base_seed = saved["seed"] if seed is None else seed
-    else:
-        base_seed = 0 if seed is None else seed
     try:
         seats = _bind_seats([s.seat_id for s in env_cls().seats(params)], seat_flags)
     except ValueError as exc:  # e.g. a seat_id that is not a safe path component
         raise _fail(str(exc)) from exc
-    trials = [Trial(f"trial-{i:03d}", name, params,
-                    base_seed if from_ref is not None else base_seed + i,
-                    "main" if (from_ref is None or n == 1) else f"g{i}",
-                    seats, from_state=from_ref)
+    trials = [Trial(f"trial-{i:03d}", name, params, base_seed if from_ref else base_seed + i,
+                    "main" if (from_ref is None or n == 1) else f"g{i}", seats, from_state=from_ref)
               for i in range(n)]
     return name, _swap_pairs(trials, swap) if swap else trials, initial
 
@@ -261,7 +274,6 @@ async def _run_one(env_cls: type, trial: Trial, trial_dir: Path, opts: RunOpts,
         clocks.setdefault("trial_timeout_sec", 3600.0)
     live = not opts.quiet and "human" not in agents  # a human seat prints its own view instead
     boundary = opts.stop_at and {"label": opts.stop_at[0], "value": opts.stop_at[1]}
-
     async def play_with(directory: Path, bridge: Any) -> Outcome:
         for seat_id, _ in trial.seats:
             (directory / "seats" / seat_id).mkdir(parents=True)
@@ -270,16 +282,13 @@ async def _run_one(env_cls: type, trial: Trial, trial_dir: Path, opts: RunOpts,
             def sink(event: Event) -> None:
                 writer.append(event)
                 if live and event.vis == "public":  # the live stream is public-lens only
-                    data = json.dumps(event.data, sort_keys=True)
-                    typer.echo(f"[{trial.trial_id}] {event.kind} {data}")
-
+                    typer.echo(
+                        f"[{trial.trial_id}] {event.kind} {json.dumps(event.data, sort_keys=True)}")
             def on_pause(state: dict[str, Any]) -> None:
                 store.write_state(directory, contract=trial.contract, params=trial.params,
                                   seed=trial.seed, env_state=state, boundary=boundary)
-
             return await run_trial(env_cls(), trial, runners, sink, stop_at=opts.stop_at,
                                    initial_state=initial_state, on_pause=on_pause, **clocks)
-
     async def attempt(directory: Path) -> Outcome:
         if not any(a.startswith(("exec:", "harbor:")) for a in agents):
             return await play_with(directory, None)
@@ -287,7 +296,6 @@ async def _run_one(env_cls: type, trial: Trial, trial_dir: Path, opts: RunOpts,
         host = os.environ.get("LOOP_MCP_HOST", "0.0.0.0" if has_harbor else "127.0.0.1")
         async with MCPBridge(host=host) as bridge:
             return await play_with(directory, bridge)
-
     outcome = await store.run_with_retry(attempt, trial_dir)
     trial_dir.mkdir(parents=True, exist_ok=True)
     store.write_result(trial_dir, outcome, {"loop_version": __version__,
@@ -298,11 +306,9 @@ async def _run_one(env_cls: type, trial: Trial, trial_dir: Path, opts: RunOpts,
 async def _run_job(env_cls: type, trials: list[Trial], job_dir: Path, opts: RunOpts,
                    initial_state: dict[str, Any] | None) -> list[Outcome]:
     gate = asyncio.Semaphore(opts.n_concurrent)
-
     async def gated(trial: Trial) -> Outcome:
         async with gate:
             return await _run_one(env_cls, trial, job_dir / trial.trial_id, opts, initial_state)
-
     return list(await asyncio.gather(*(gated(t) for t in trials)))
 
 
@@ -350,10 +356,9 @@ def _run_contract(path: Path, opts: RunOpts, *plan: Any) -> list[Outcome]:
     outcomes = asyncio.run(job)
     store.write_job_result(job_dir, {t.trial_id: o for t, o in zip(trials, outcomes, strict=True)})
     if not opts.quiet:
-        for trial, outcome in zip(trials, outcomes, strict=True):
-            fault = f" fault={outcome.fault}" if outcome.fault else ""
-            reason = outcome.public()["reason"]  # raw error text stays in result.json
-            typer.echo(f"{trial.trial_id}: {outcome.status}{fault} {reason}".rstrip())
+        for trial, o in zip(trials, outcomes, strict=True):
+            fault = f" fault={o.fault}" if o.fault else ""
+            typer.echo(f"{trial.trial_id}: {o.status}{fault} {o.public()['reason']}".rstrip())
         typer.echo(f"Next: loop inspect {job_dir.name} --lens public")
     return outcomes
 
@@ -362,8 +367,8 @@ def _run_contract(path: Path, opts: RunOpts, *plan: Any) -> list[Outcome]:
 def run(
     path: Annotated[Path | None, typer.Argument(help="Contract file/dir or suite.toml.")] = None,
     seat: Annotated[list[str] | None, Opt("--seat", "-s", help=(
-        "[N@]AGENT, in seat order: policy:random | human | py=<mod>:<fn> | exec:<path> | "
-        "harbor:<agent>[@<env>][=<model>] | anthropic/<m> | openai/<m> | litellm/<m>."))] = None,
+        r"[N@]AGENT, in seat order: policy:random | human | py=<mod>:<fn> | exec:<path> | "
+        r"harbor:<agent>\[@<env>][=<model>] | anthropic/<m> | openai/<m> | litellm/<m>."))] = None,
     n: Annotated[int, Opt("-n", min=1, help="Number of trials.")] = 1,
     n_concurrent: Annotated[int, Opt(min=1, help="Trials run at once.")] = 1,
     cloud: Annotated[str | None, Opt(help="A remote worker per trial: daytona|aws|modal.")] = None,
@@ -373,7 +378,7 @@ def run(
     from_state: Annotated[Path | None, Opt("--from", help="Resume a trial dir/state.json.")] = None,
     limit: Annotated[list[str] | None, Opt(help=f"k=v; keys: {', '.join(LIMITS)}.")] = None,
     unsafe_host_seats: Annotated[bool, Opt(
-        "--unsafe-host-seats", help="Allow unsandboxed exec: seats with free-text comms.")] = False,
+        "--unsafe-host-seats", help="Allow unsandboxed exec: seats with free text.")] = False,
     quiet: Annotated[bool, Opt("--quiet", help="No live event stream.")] = False,
     plan_only: Annotated[bool, Opt("--plan-only", help="Print the plan; run nothing.")] = False,
     single_trial: Annotated[Path | None, Opt(hidden=True)] = None,
@@ -405,25 +410,30 @@ def inspect(target: Target, as_json: AsJson = False,
         raise _fail(str(exc)) from exc
     if as_json:
         typer.echo(json.dumps({"job": job, "lens": lens, "trials": trials}))
-        return
-    for trial in trials:
-        result = trial["result"] or {"status": "unsealed"}
-        typer.echo(f"{trial['trial_id']}: {result['status']} ({lens} lens)")
-        for event in trial["events"]:
-            data = json.dumps(event["data"], sort_keys=True)
-            typer.echo(f"  {event['seq']:>4} {event['kind']} {data}")
-        for seat_id, rows in trial["calls"].items():
-            typer.echo(f"  {seat_id}: {len(rows)} model call(s) in seats/{seat_id}/calls.jsonl")
+    else:
+        for trial in trials:
+            result = trial["result"] or {"status": "unsealed"}
+            typer.echo(f"{trial['trial_id']}: {result['status']} ({lens} lens)")
+            for e in trial["events"]:
+                typer.echo(f"  {e['seq']:>4} {e['kind']} {json.dumps(e['data'], sort_keys=True)}")
+            for seat_id, rows in trial["calls"].items():
+                typer.echo(f"  {seat_id}: {len(rows)} model call(s) in seats/{seat_id}/calls.jsonl")
+
+
+def _emit_export(target: str, output: Path | None, build: Any) -> None:
+    from loop import export as ex  # lazy: pulls in jsonschema
+    try:
+        run = store.find_run(RUNS, target)
+        job = run.parent if (run.parent / "config.json").is_file() else run
+        ex.write_out(build(ex, run), output, RUNS, job)
+    except (ValueError, OSError) as exc:
+        raise _fail(str(exc)) from exc
 
 
 @app.command()
 def view(target: Target, lens: Lens = "public", output: OutFile = None) -> None:
     """Render a self-contained HTML replay of a job or trial."""
-    from loop import export as ex  # lazy: pulls in jsonschema
-    try:
-        ex.write_out(ex.render_html(store.find_run(RUNS, target), lens), output, RUNS)
-    except ValueError as exc:  # no such run, or `redact()` refusing the kernel lens
-        raise _fail(str(exc)) from exc
+    _emit_export(target, output, lambda ex, run: ex.render_html(run, lens))
 
 
 @app.command()
@@ -432,11 +442,7 @@ def export(fmt: Annotated[str, typer.Argument(help="Export format: atif.")], tar
     """Export a job or trial as validated ATIF-v1.8 JSON."""
     if fmt != "atif":
         raise _fail(f"unknown export format {fmt!r}; expected 'atif'")
-    from loop import export as ex  # lazy: pulls in jsonschema
-    try:
-        ex.write_out(json.dumps(ex.export_atif(store.find_run(RUNS, target), lens)), output, RUNS)
-    except ValueError as exc:  # no such run, or `redact()` refusing the kernel lens
-        raise _fail(str(exc)) from exc
+    _emit_export(target, output, lambda ex, run: json.dumps(ex.export_atif(run, lens)))
 
 
 @app.command()
@@ -446,13 +452,13 @@ def kit(as_json: AsJson = False) -> None:
     catalog = kit_catalog()
     if as_json:
         typer.echo(json.dumps(catalog))
-        return
-    for entry in catalog:
-        typer.echo(f"{entry['name']}: {entry['summary']}\n  visibility: {entry['visibility']}")
-        for label in ("options", "actions"):
-            for key, value in entry[label].items():
-                typer.echo(f"  {label[:-1]} {key}: {value}")
-        typer.echo(textwrap.indent(entry["snippet"], "    "))
+    else:
+        for entry in catalog:
+            typer.echo(f"{entry['name']}: {entry['summary']}\n  visibility: {entry['visibility']}")
+            for label in ("options", "actions"):
+                for key, value in entry[label].items():
+                    typer.echo(f"  {label[:-1]} {key}: {value}")
+            typer.echo(textwrap.indent(entry["snippet"], "    "))
 
 
 @app.command()
@@ -486,5 +492,4 @@ def doctor(target: Annotated[str, typer.Argument(help="Subsystem to check ('harb
         raise typer.Exit(1)
 
 
-def main() -> None:
-    app()
+main = app
