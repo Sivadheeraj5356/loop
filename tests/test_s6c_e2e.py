@@ -693,6 +693,76 @@ def test_misplaced_contract_params_fail_cleanly(tmp_path: Path) -> None:
     assert not (tmp_path / "runs").exists()
 
 
+# ------------------------------------------------------------------ suite import isolation
+
+HELPER_PY = '''
+from helper import VAL
+
+from loop.core import Outcome, SeatSpec
+from loop.kit import Action, TickKit
+
+
+class Pick(Action):
+    """Pick a number from 0 to 9."""
+    number: int
+
+
+class Helped(TickKit):
+    name, actions = "{name}", (Pick,)
+
+    def seats(self, params):
+        return (SeatSpec("p0", "player"), SeatSpec("p1", "player"))
+
+    def step(self, state, actions, rng, emit):
+        import helper  # a lazy import must see this contract's helper too
+        return Outcome("completed", None, {{"val": VAL, "lazy": helper.VAL}})
+'''
+
+
+def _helped_dir(parent: Path, name: str, val: int) -> Path:
+    contract = parent / name
+    contract.mkdir(parents=True)
+    (contract / "contract.py").write_text(HELPER_PY.format(name=name))
+    (contract / "helper.py").write_text(f"VAL = {val}\n")
+    return contract
+
+
+@pytest.mark.xfail(strict=True, reason="v022: suite contracts share sibling-module caches")
+def test_suite_contracts_each_import_their_own_same_named_sibling_helper(tmp_path: Path) -> None:
+    _helped_dir(tmp_path, "alpha", 1)
+    _helped_dir(tmp_path, "beta", 2)
+    want = {"alpha": {"val": 1, "lazy": 1}, "beta": {"val": 2, "lazy": 2}}
+    for order in (["alpha", "beta"], ["beta", "alpha"]):
+        (tmp_path / "suite.toml").write_text(f"contracts = {json.dumps(order)}\n")
+        before = len(_jobs(tmp_path))
+        _ok(tmp_path, "run", "suite.toml", *RANDOM, "--quiet")
+        jobs = _jobs(tmp_path)[before:]
+        got = {json.loads((j / "config.json").read_text())["contract"]["name"]:
+               _result(j / "trial-000")["metrics"] for j in jobs}
+        assert got == want, order
+        plan = _ok(tmp_path, "run", "suite.toml", *RANDOM, "--plan-only").stdout
+        assert plan.count('"job_id"') == 2
+
+
+@pytest.mark.xfail(strict=True, reason="v022: a namespaced contract name nests the job dir")
+def test_namespaced_contract_name_gets_a_flat_job_dir_but_keeps_its_logical_name(
+        tmp_path: Path) -> None:
+    from loop.store import job_slug
+
+    assert job_slug("classics/lmsr_prediction_market") == "classics-lmsr_prediction_market"
+    assert job_slug("../../etc") == "etc" and job_slug("/") == "contract"
+    assert job_slug("a b\x00c") == "a-b-c" and job_slug("sealed_bid") == "sealed_bid"
+    contract = _helped_dir(tmp_path, "demo", 1)
+    (contract / "contract.py").write_text(HELPER_PY.format(name="classics/demo_market"))
+    _ok(tmp_path, "run", "demo", *RANDOM, "--quiet")
+    (job,) = _jobs(tmp_path)
+    assert job.name.endswith("-classics-demo_market") and job.parent == tmp_path / "runs"
+    seen = json.loads(_ok(tmp_path, "inspect", "latest", "--json").stdout)
+    assert seen["job"] == job.name and seen["trials"][0]["result"]["status"] == "completed"
+    config = json.loads((job / "config.json").read_text())
+    assert config["contract"]["name"] == config["trials"][0]["contract"] == "classics/demo_market"
+
+
 def test_run_rejects_a_directory_without_a_contract(tmp_path: Path) -> None:
     (tmp_path / "empty").mkdir()
     _clean_failure(_loop(tmp_path, "run", "empty", *RANDOM), "contract.py")
