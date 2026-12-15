@@ -915,7 +915,6 @@ async def test_tickkit_doc_teaches_public_roles_and_resume_with_a_runnable_state
     assert "5" in {str(data.get("cash")) for _, data in briefs[0]}  # ctx.trial.params reached
 
 
-@pytest.mark.xfail(strict=True, reason="v022: AtomicLedger annotations / wording")
 def test_ledger_annotations_and_errors_say_what_amounts_it_takes() -> None:
     import typing
     from decimal import Decimal

@@ -28,7 +28,7 @@ class KitError(ValueError):
 
 
 def _amount(value: Any, *, zero_ok: bool = False) -> Decimal:
-    """Parse an amount exactly: finite, non-negative, at most 6 decimals, never a bool."""
+    """Parse an amount exactly: finite, positive (or zero if `zero_ok`), <= 6 decimals, no bool."""
     clean = isinstance(value, int | float | str | Decimal) and not isinstance(value, bool)
     try:
         amount = Decimal(str(value)) if clean else Decimal("NaN")
@@ -38,7 +38,8 @@ def _amount(value: Any, *, zero_ok: bool = False) -> Decimal:
         clean = False
     if not clean:
         label = "<int>" if isinstance(value, int) and value.bit_length() > 100 else repr(value)
-        raise KitError(f"not a finite amount below 1e12 with <= 6 decimals: {label}")
+        raise KitError(f"{label}: need a {'non-negative' if zero_ok else 'positive'} amount below"
+                       " 1e12 credits (<= 6 decimals; do not pre-scale to integers)")
     return amount
 
 
@@ -51,18 +52,20 @@ class AtomicLedger:
     """Double-entry balances and escrows in exact decimals: `sum(balances) + sum(escrows)` never
     changes, and refused calls raise `KitError` unchanged. Visibility: emits no events.
 
+        from decimal import Decimal
         from loop.kit import AtomicLedger
-        ledger = AtomicLedger({"a": 100, "b": 0})
-        ledger.transfer("a", "b", 25, ref="rent-1")  # repeating a ref never pays twice
+        ledger = AtomicLedger({"a": 100, "b": 0})  # amounts: int | float | str | Decimal
+        ledger.transfer("a", "b", Decimal("0.25"), ref="rent-1")  # a repeated ref never pays twice
         ledger.hold("a", 10, "bet")  # then ledger.release("bet", "b") or ledger.refund("bet")
+        left = ledger.balances["a"]  # Decimal("89.75"): exact, never a float
     """
-    def __init__(self, balances: Mapping[str, int | float]) -> None:
+    def __init__(self, balances: Mapping[str, Decimal | int | float | str]) -> None:
         self.balances = {seat: _amount(v, zero_ok=True) for seat, v in balances.items()}
         self.escrows: dict[str, tuple[str, Decimal]] = {}  # escrow_id -> (payer, amount)
         self.refs: dict[str, tuple[str, str, Decimal]] = {}  # ref -> the transfer it paid for
         self.initial_total = self.total()
         if self.initial_total >= _LIMIT:
-            raise KitError("ledger total must be below 1e12")
+            raise KitError("ledger total must be below 1e12 credits (do not pre-scale to integers)")
 
     def total(self) -> Decimal:
         return sum([*self.balances.values(), *(v for _, v in self.escrows.values())], Decimal(0))
@@ -72,7 +75,8 @@ class AtomicLedger:
             raise KitError(f"{seat_id!r} cannot cover {amount}: unknown seat or balance too low")
         self.balances[seat_id] -= amount
 
-    def transfer(self, src: str, dst: str, amount: float, *, ref: str | None = None) -> bool:
+    def transfer(self, src: str, dst: str, amount: Decimal | int | float | str, *,
+                 ref: str | None = None) -> bool:
         moved = (src, dst, _amount(amount))
         if ref is not None and ref in self.refs:
             if self.refs[ref] != moved:
@@ -86,7 +90,7 @@ class AtomicLedger:
             self.refs[ref] = moved
         return True
 
-    def hold(self, seat_id: str, amount: float, escrow_id: str) -> None:
+    def hold(self, seat_id: str, amount: Decimal | int | float | str, escrow_id: str) -> None:
         held = _amount(amount)
         if escrow_id in self.escrows:
             raise KitError(f"escrow {escrow_id!r} is already held")
@@ -115,7 +119,7 @@ class AtomicLedger:
         ledger.refs = {k: (s, d, _amount(v)) for k, (s, d, v) in state["refs"].items()}
         ledger.initial_total = ledger.total()
         if ledger.initial_total >= _LIMIT:
-            raise KitError("ledger total must be below 1e12")
+            raise KitError("ledger total must be below 1e12 credits (do not pre-scale to integers)")
         return ledger
 
 
@@ -350,11 +354,10 @@ class TickState(BaseModel):
 
 
 class TickKit:
-    """Tick-scheduled contract base (`Simultaneous`/`Sequential`): JSON snapshots, `ctx.boundary(
-    "tick", tick)` pauses; free-text helpers need `free_text = True`. `SeatSpec.role` is PUBLIC:
-    deal secret roles/clues via vis=(seat,), kernel-only audits via vis="kernel". `--from` resume:
-    setup(ctx) runs, saved State & helpers restore, then opening() re-runs into an EMPTY log
-    (re-emit live state there, never deal there). Visibility: `tick` events are public.
+    """Tick-scheduled contract base: JSON snapshots, pauses at `ctx.boundary("tick", n)`.
+    `SeatSpec.role` is PUBLIC: deal secret roles/clues via vis=(seat,), kernel-only audits via
+    vis="kernel". `--from` resume: setup(ctx) runs, saved State & helpers restore, then opening()
+    re-runs into an EMPTY log (re-emit state, never deal). Visibility: `tick` events are public.
 
         from loop.core import Outcome, SeatSpec
         from loop.kit import Action, AtomicLedger, TickKit, TickState
