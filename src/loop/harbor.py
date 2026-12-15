@@ -292,7 +292,8 @@ _CLAUDE_FLAGS = ("--setting-sources", "--strict-mcp-config", "--mcp-config", "--
 def claude_env(base: dict[str, str] | None = None) -> dict[str, str]:
     """`base` (default `os.environ`) minus what would pull `claude` off the subscription."""
     return {k: v for k, v in (os.environ if base is None else base).items()
-            if k not in ("CLAUDECODE", "ANTHROPIC_API_KEY") and not k.startswith("CLAUDE_CODE_")}
+            if k not in ("CLAUDECODE", "ANTHROPIC_API_KEY")
+            and (k == "CLAUDE_CODE_OAUTH_TOKEN" or not k.startswith("CLAUDE_CODE_"))}
 
 
 def build_claude_cmd(mcp_config: Path, *, model: str, seat_id: str,
@@ -319,8 +320,9 @@ def make_claude_seat(bridge: MCPBridge, *, model: str, trial_dir: Path,
 
     async def runner(seat_id: str, port: ActionPort, _rng: random.Random) -> None:
         bridge.register(seat_id, port)
-        work = Path(tempfile.mkdtemp(prefix="loop-claude-"))  # mode 0700
+        work: Path | None = None
         try:
+            work = Path(tempfile.mkdtemp(prefix="loop-claude-"))  # mode 0700
             url = bridge.local_url(seat_id)
             config = {"mcpServers": {"loop": {"type": "http", "url": url}}}
             fd = os.open(work / "mcp.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -333,7 +335,8 @@ def make_claude_seat(bridge: MCPBridge, *, model: str, trial_dir: Path,
                                     claude_env(), work / "cwd")
         finally:
             bridge.revoke(seat_id)
-            shutil.rmtree(work, ignore_errors=True)
+            if work is not None:
+                shutil.rmtree(work, ignore_errors=True)
         if code:
             raise RuntimeError(f"claude exited with status {code} "
                                f"(see seats/{seat_id}/stdout.log)")

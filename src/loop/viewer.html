@@ -336,16 +336,18 @@ function streamParts(obj) {
   if (obj.type === "assistant" || obj.type === "user") {
     const content = obj.message && obj.message.content;
     for (const b of Array.isArray(content) ? content : []) {
+      if (!b || typeof b !== "object") continue;
       if (b.type === "text" && b.text) out.push(["text", b.text]);
       else if (b.type === "thinking" && (b.thinking || b.summary)) out.push(["thinking", b.thinking || b.summary]);
       else if (b.type === "tool_use") out.push(["tool_use", `${b.name || "tool"} ${JSON.stringify(b.input || {})}`]);
       else if (b.type === "tool_result") out.push(["tool_result", typeof b.content === "string" ? b.content : JSON.stringify(b.content)]);
     }
-  } else if (obj.type === "result") {
+  } else if (obj.type === "result" || obj.total_cost_usd !== undefined) {
     const u = obj.usage || {}, bits = [];
     if (obj.subtype) bits.push(String(obj.subtype));
     if (obj.num_turns !== undefined) bits.push(`${obj.num_turns} turns`);
     if (u.input_tokens !== undefined) bits.push(`${u.input_tokens} in`);
+    if (u.cache_read_input_tokens) bits.push(`${u.cache_read_input_tokens} cached`);
     if (u.output_tokens !== undefined) bits.push(`${u.output_tokens} out`);
     if (obj.total_cost_usd !== undefined) bits.push(`$${Number(obj.total_cost_usd).toFixed(4)}`);
     if (obj.duration_ms !== undefined) bits.push(`${(obj.duration_ms / 1000).toFixed(1)}s`);
