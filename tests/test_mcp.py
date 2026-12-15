@@ -41,8 +41,6 @@ import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
-pytestmark = pytest.mark.xfail(strict=True, reason="S2 red: not implemented yet")
-
 ROOT = Path(__file__).resolve().parents[1]
 TOKEN_RE = re.compile(r"/mcp/[A-Za-z0-9_-]{32,}")
 URL_SAFE = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-"
