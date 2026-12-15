@@ -584,3 +584,31 @@ async def test_aws_cancellation_terminates_job_and_cleans_s3(
         await task
     assert any(e[0] == "terminate" for e in log if isinstance(e, tuple))
     assert store == {}
+
+
+# ------------------------------------------------------------ v0.2.1 worker env allowlist
+
+_FORWARDED = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY",
+              "HF_TOKEN", "OPENAI_BASE_URL", "AZURE_API_BASE", "LOOP_MCP_PUBLIC_URL")
+_WITHHELD = ("STRIPE_API_KEY", "GITHUB_API_KEY", "DAYTONA_API_KEY", "MODAL_TOKEN_SECRET",
+             "AWS_SECRET_ACCESS_KEY", "LOOP_AWS_BUCKET", "LOOP_WORKER_PIP", "FOO_API_KEY")
+
+
+@pytest.mark.xfail(strict=True, reason="v0.2.1: explicit provider allowlist")
+def test_worker_env_forwards_only_model_provider_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    for key in _FORWARDED + _WITHHELD:
+        monkeypatch.setenv(key, f"v-{key}")
+    wenv = cloud._worker_env()
+    assert {k: wenv.get(k) for k in _FORWARDED} == {k: f"v-{k}" for k in _FORWARDED}
+    assert not set(_WITHHELD) & set(wenv)
+
+
+@pytest.mark.xfail(strict=True, reason="v0.2.1: LOOP_WORKER_ENV explicit opt-in")
+def test_worker_env_opt_in_via_loop_worker_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CUSTOM_KEY", "c")
+    monkeypatch.setenv("MY_CUSTOM_API_KEY", "m")
+    monkeypatch.setenv("STRIPE_API_KEY", "s")
+    monkeypatch.setenv("LOOP_WORKER_ENV", "CUSTOM_KEY, MY_CUSTOM_API_KEY")
+    wenv = cloud._worker_env()
+    assert wenv["CUSTOM_KEY"] == "c" and wenv["MY_CUSTOM_API_KEY"] == "m"
+    assert "STRIPE_API_KEY" not in wenv and "LOOP_WORKER_ENV" not in wenv and "" not in wenv
