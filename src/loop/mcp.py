@@ -10,7 +10,6 @@ from __future__ import annotations
 import copy
 import json
 import os
-import re
 import secrets
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,7 +18,7 @@ from typing import Any
 from aiohttp import web
 
 from loop import __version__
-from loop.core import ActionPort, ActionSpec, ObsBatch
+from loop.core import ActionPort, ActionSpec, ObsBatch, scrub_tokens
 
 MAX_HOLD_SEC = 25.0  # under the ~30s tool-call timeouts of common agent CLIs and proxies
 PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")  # newest first
@@ -39,12 +38,6 @@ AWAIT_TURN = {
 }
 TURN_ID = {"type": "string", "description": "The turn_id of your latest 'ready' await_turn."}
 _METHODS = ("initialize", "notifications/initialized", "ping", "tools/list", "tools/call")
-_TOKEN = re.compile(r"/mcp/[A-Za-z0-9_-]{32,}")
-
-
-def scrub_tokens(text: str) -> str:
-    """Replace every capability URL path in `text` with `/mcp/<REDACTED>`."""
-    return _TOKEN.sub("/mcp/<REDACTED>", text)
 
 
 def scrub_file(src: Path, dst: Path | None = None) -> None:

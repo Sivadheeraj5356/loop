@@ -411,7 +411,6 @@ async def test_infra_error_in_a_seat_is_retried_from_a_wiped_trial_dir(tmp_path:
     assert kinds.count("trial.start") == 1 and kinds[-1] == "trial.end", "one clean attempt on disk"
 
 
-@pytest.mark.xfail(strict=True, reason="v0.2.1: trial_view capability-URL scrub parity")
 def test_trial_view_scrubs_capability_urls_for_non_kernel_lenses(tmp_path: Path) -> None:
     from loop.core import Event, Outcome
     from loop.store import EventWriter, trial_view, write_result

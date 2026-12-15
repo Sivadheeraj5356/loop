@@ -18,7 +18,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from loop.core import Event, Outcome, redact
+from loop.core import Event, Outcome, redact, scrub_tokens
 
 EVENTS_FILE = "events.jsonl"
 RESULT_FILE = "result.json"
@@ -129,7 +129,7 @@ def trial_dirs(target: Path) -> tuple[str, list[Path]]:
 
 def trial_view(trial_dir: Path, lens: str) -> dict[str, Any]:
     """One trial as seen through `lens`. Seat call logs appear only to that seat or kernel,
-    and only the kernel lens sees the raw log and the unprojected outcome."""
+    and only the kernel lens sees the raw log, the unprojected outcome and capability URLs."""
     events = read_events(trial_dir / EVENTS_FILE) if (trial_dir / EVENTS_FILE).is_file() else []
     if lens != "kernel":
         events = redact(events, lens)
@@ -138,8 +138,9 @@ def trial_view(trial_dir: Path, lens: str) -> dict[str, Any]:
     result = read_result(trial_dir)
     if result is not None:
         result = dataclasses.asdict(result) if lens == "kernel" else result.public()
-    return {"trial_id": trial_dir.name, "result": result,
+    view = {"trial_id": trial_dir.name, "result": result,
             "events": [e.to_dict() for e in events], "calls": calls}
+    return view if lens == "kernel" else json.loads(scrub_tokens(json.dumps(view)))
 
 
 def write_state(trial_dir: Path, *, contract: str, params: dict[str, Any], seed: int,

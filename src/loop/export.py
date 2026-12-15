@@ -17,8 +17,7 @@ from typing import Any
 import jsonschema
 
 from loop import __version__
-from loop.core import Event, redact
-from loop.mcp import scrub_tokens
+from loop.core import Event, redact, scrub_tokens
 from loop.store import EVENTS_FILE, read_events, read_jsonl, read_result, trial_dirs
 
 ATIF_VERSION = "ATIF-v1.8"

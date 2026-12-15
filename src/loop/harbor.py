@@ -19,8 +19,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from loop.core import ActionPort, InfraError, SeatRunner
-from loop.mcp import INSTRUCTIONS, MCPBridge, scrub_file, scrub_tokens
+from loop.core import ActionPort, InfraError, SeatRunner, scrub_tokens
+from loop.mcp import INSTRUCTIONS, MCPBridge, scrub_file
 from loop.store import log_line
 
 ENVS = ("docker", "daytona", "modal", "e2b")

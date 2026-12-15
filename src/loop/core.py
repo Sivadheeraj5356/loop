@@ -203,6 +203,14 @@ class Environment(Protocol):
 SeatRunner = Callable[[str, ActionPort, random.Random], Awaitable[None]]
 
 
+_CAPABILITY_URL = re.compile(r"/mcp/[A-Za-z0-9_-]{32,}")
+
+
+def scrub_tokens(text: str) -> str:
+    """Replace every capability URL path in `text` with `/mcp/<REDACTED>`."""
+    return _CAPABILITY_URL.sub("/mcp/<REDACTED>", text)
+
+
 def redact(events: Iterable[Event], lens: str) -> list[Event]:
     """Project a log onto `lens` ("public" | "seat:<id>") with `seq` renumbered 0..N-1."""
     match = _LENS.fullmatch(lens) if isinstance(lens, str) else None
