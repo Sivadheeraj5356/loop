@@ -25,10 +25,12 @@ def _mod() -> Any:
     return m
 
 
-def _trial(seed: int = 1, seats: int = 4, rounds: int = 20, **extra: Any) -> Trial:
+def _trial(
+    seed: int = 1, seats: int = 4, rounds: int = 1, ticks: int = 20, **extra: Any
+) -> Trial:
     return Trial(
-        f"t{seed}", "figgie", {"seats": seats, "rounds": rounds, **extra}, seed, "main",
-        tuple((f"seat_{i}", "policy:random") for i in range(seats)),
+        f"t{seed}", "figgie", {"seats": seats, "rounds": rounds, "ticks": ticks, **extra},
+        seed, "main", tuple((f"seat_{i}", "policy:random") for i in range(seats)),
     )
 
 
@@ -39,7 +41,7 @@ async def test_deck_distribution_matches_official_12_10_10_8_and_color_paired_go
         env = fig.Figgie()
         events: list[Any] = []
         outcome = await run_trial(
-            env, _trial(seed=seed, rounds=1),
+            env, _trial(seed=seed, rounds=1, ticks=1),
             {f"seat_{i}": random_seat for i in range(4)}, events.append,
         )
         assert outcome.status == "completed"
@@ -61,7 +63,7 @@ async def test_five_player_table_antes_40_deals_8_cards_and_conserves_1750() -> 
     env = fig.Figgie()
     events: list[Any] = []
     outcome = await run_trial(
-        env, _trial(seed=7, seats=5, rounds=12),
+        env, _trial(seed=7, seats=5, rounds=1, ticks=12),
         {f"seat_{i}": random_seat for i in range(5)}, events.append,
     )
     assert outcome.status == "completed"
@@ -138,7 +140,7 @@ async def test_trade_clears_all_quotes_across_all_four_suits() -> None:
         "seat_2": _seller_bot,
         "seat_3": _buyer_bot,
     }
-    outcome = await run_trial(env, _trial(seed=3, rounds=3), runners, events.append)
+    outcome = await run_trial(env, _trial(seed=3, rounds=1, ticks=3), runners, events.append)
     assert outcome.status == "completed" and outcome.metrics["trades"] == 1
     books = [e.data for e in events if e.kind == "book"]
     assert books[0]["bids"] and books[0]["offers"]  # quotes stood after tick 0
@@ -152,7 +154,7 @@ def test_settlement_pays_10_per_goal_card_and_splits_majority_bonus_on_ties() ->
     bank = {"seat_0": 300, "seat_1": 300, "seat_2": 300, "seat_3": 300, "pot": 200}
     env.ledger = fig.AtomicLedger(bank)
     st = fig.FiggieState(
-        n_seats=4, rounds=1, common_suit="spades", goal_suit="clubs",
+        n_seats=4, rounds=1, ticks=1, common_suit="spades", goal_suit="clubs",
         deck_counts={"spades": 12, "clubs": 8, "hearts": 10, "diamonds": 10},
         hands={
             "seat_0": {"spades": 3, "clubs": 3, "hearts": 2, "diamonds": 2},
@@ -161,7 +163,8 @@ def test_settlement_pays_10_per_goal_card_and_splits_majority_bonus_on_ties() ->
             "seat_3": {"spades": 3, "clubs": 1, "hearts": 3, "diamonds": 3},
         },
     )
-    out = env._settle(st, lambda *a, **k: None)
+    env._settle_round(st, lambda *a, **k: None)
+    out = env._finish(st)
     assert out.metrics["pnl_seat_0"] == 40.0  # 300 + 30 + 60 - 350 = +40
     assert out.metrics["pnl_seat_1"] == 40.0
     assert out.metrics["pnl_seat_2"] == -40.0  # 300 + 10 - 350 = -40
@@ -171,7 +174,7 @@ def test_settlement_pays_10_per_goal_card_and_splits_majority_bonus_on_ties() ->
     env2 = fig.Figgie()
     env2.ledger = fig.AtomicLedger(bank)
     st2 = fig.FiggieState(
-        n_seats=4, rounds=1, common_suit="spades", goal_suit="clubs",
+        n_seats=4, rounds=1, ticks=1, common_suit="spades", goal_suit="clubs",
         deck_counts={"spades": 12, "clubs": 10, "hearts": 10, "diamonds": 8},
         hands={
             "seat_0": {"spades": 3, "clubs": 3, "hearts": 2, "diamonds": 2},
@@ -180,7 +183,8 @@ def test_settlement_pays_10_per_goal_card_and_splits_majority_bonus_on_ties() ->
             "seat_3": {"spades": 3, "clubs": 1, "hearts": 4, "diamonds": 2},
         },
     )
-    out2 = env2._settle(st2, lambda *a, **k: None)
+    env2._settle_round(st2, lambda *a, **k: None)
+    out2 = env2._finish(st2)
     assert out2.metrics["ledger_conserved"] == 1.0
     assert out2.metrics["pnl_seat_0"] == out2.metrics["pnl_seat_1"] == out2.metrics["pnl_seat_2"]
     assert env2.ledger.total() == Decimal(1400)
@@ -191,7 +195,7 @@ async def test_private_hands_stay_hidden_and_resume_emits_live_state() -> None:
     events: list[Any] = []
     saved: list[dict[str, Any]] = []
     paused = await run_trial(
-        fig.Figgie(), _trial(seed=42, rounds=6),
+        fig.Figgie(), _trial(seed=42, rounds=1, ticks=6),
         {f"seat_{i}": random_seat for i in range(4)}, events.append,
         stop_at=("tick", 2), on_pause=saved.append,
     )
@@ -203,13 +207,13 @@ async def test_private_hands_stay_hidden_and_resume_emits_live_state() -> None:
 
     resumed_events: list[Any] = []
     done = await run_trial(
-        fig.Figgie(), _trial(seed=99, rounds=6),
+        fig.Figgie(), _trial(seed=99, rounds=1, ticks=6),
         {f"seat_{i}": random_seat for i in range(4)}, resumed_events.append,
         initial_state=saved[0],
     )
     assert done.status == "completed" and done.metrics["ledger_conserved"] == 1.0
     resumed_open = next(e.data for e in resumed_events if e.kind == "table.open")
-    assert resumed_open["round"] == 2
+    assert resumed_open["tick_in_round"] == 2
     assert resumed_open["bids"] == saved[0]["state"]["bids"]
 
 
@@ -235,7 +239,7 @@ def test_buy_and_sell_reject_empty_book_and_never_fill_post_clear_adverse_quote(
     bank = {"seat_0": 300, "seat_1": 300, "seat_2": 300, "seat_3": 300, "pot": 200}
     env.ledger = fig.AtomicLedger(bank)
     st = fig.FiggieState(
-        n_seats=4, rounds=5, common_suit="spades", goal_suit="clubs",
+        n_seats=4, rounds=1, ticks=5, common_suit="spades", goal_suit="clubs",
         deck_counts={"spades": 12, "clubs": 10, "hearts": 10, "diamonds": 8},
         hands={
             s: {"spades": 3, "clubs": 2, "hearts": 3, "diamonds": 2}
@@ -251,7 +255,7 @@ def test_buy_and_sell_reject_empty_book_and_never_fill_post_clear_adverse_quote(
     assert env.legal(st, "seat_1", fig.Order(kind="buy", suit="spades")) is None
 
     # Simulate worst-case intra-tick shuffle: seat_2 sells hearts (clears $5 spades ask),
-    # seat_3 posts $199 spades ask, seat_1's buy spades MUST NOT fill at $199.
+    # seat_3 posts $99 spades ask, seat_1's buy spades MUST NOT fill at $99.
     class _FixedRng:
         def shuffle(self, seq: list[str]) -> None:
             seq[:] = ["seat_2", "seat_3", "seat_1", "seat_0"]
@@ -261,13 +265,76 @@ def test_buy_and_sell_reject_empty_book_and_never_fill_post_clear_adverse_quote(
         "seat_0": fig.Order(kind="pass"),
         "seat_1": fig.Order(kind="buy", suit="spades"),
         "seat_2": fig.Order(kind="sell", suit="hearts"),
-        "seat_3": fig.Order(kind="offer", suit="spades", price=199),
+        "seat_3": fig.Order(kind="offer", suit="spades", price=99),
     }
     env.step(st, actions, _FixedRng(), lambda k, d, **kw: emitted.append((k, d)))
     trades = [d for k, d in emitted if k == "trade"]
     assert len(trades) == 1 and trades[0]["suit"] == "hearts"
-    assert env.ledger.balances["seat_1"] == Decimal(300)  # never ambushed at $199
-    assert st.offers["spades"] == ["seat_3", 199]
+    assert env.ledger.balances["seat_1"] == Decimal(300)  # never ambushed at $99
+    assert st.offers["spades"] == ["seat_3", 99]
+
+
+async def test_live_figgie_rules_cancel_own_quote_update_price_cap_and_multi_round() -> None:
+    fig = _mod()
+    # 1. Price cap $1-$99 (matching live figgie.com/play/ v1.3.7.1)
+    try:
+        fig.Order(kind="bid", suit="spades", price=100)
+    except Exception:
+        pass
+    else:
+        raise AssertionError("price=100 should be rejected by $1-$99 cap")
+
+    # 2. Lower own bid, raise own offer (without ambushing concurrent buyer), cancel own quote
+    env = fig.Figgie()
+    bank = {"seat_0": 300, "seat_1": 300, "seat_2": 300, "seat_3": 300, "pot": 200}
+    env.ledger = fig.AtomicLedger(bank)
+    st = fig.FiggieState(
+        n_seats=4, rounds=1, ticks=5, common_suit="spades", goal_suit="clubs",
+        deck_counts={"spades": 12, "clubs": 10, "hearts": 10, "diamonds": 8},
+        hands={
+            s: {"spades": 3, "clubs": 2, "hearts": 3, "diamonds": 2}
+            for s in bank if s != "pot"
+        },
+        bids={"clubs": ["seat_0", 10]}, offers={"spades": ["seat_2", 10]},
+    )
+    assert env.legal(st, "seat_1", fig.Order(kind="cancel", suit="clubs")) is not None
+    assert env.legal(st, "seat_0", fig.Order(kind="cancel", suit="clubs")) is None
+
+    class _OrderRng:
+        def shuffle(self, seq: list[str]) -> None:
+            seq[:] = ["seat_2", "seat_1", "seat_0", "seat_3"]
+
+    # seat_2 raises own spades offer 10->40; seat_1 trying to buy at old $10 MUST NOT pay $40;
+    # seat_0 lowers own clubs bid 10->8.
+    env.step(st, {
+        "seat_0": fig.Order(kind="bid", suit="clubs", price=8),
+        "seat_1": fig.Order(kind="buy", suit="spades"),
+        "seat_2": fig.Order(kind="offer", suit="spades", price=40),
+        "seat_3": fig.Order(kind="pass"),
+    }, _OrderRng(), lambda *a, **k: None)
+    assert st.bids["clubs"] == ["seat_0", 8] and st.offers["spades"] == ["seat_2", 40]
+    assert env.ledger.balances["seat_1"] == Decimal(300)
+
+    # seat_0 cancels its clubs bid
+    env.step(st, {
+        "seat_0": fig.Order(kind="cancel", suit="clubs"),
+        "seat_1": fig.Order(kind="pass"),
+        "seat_2": fig.Order(kind="pass"),
+        "seat_3": fig.Order(kind="pass"),
+    }, _OrderRng(), lambda *a, **k: None)
+    assert "clubs" not in st.bids
+
+    # 3. Multi-round series carries bankrolls cumulatively and conserves total ledger
+    events: list[Any] = []
+    out = await run_trial(
+        fig.Figgie(), _trial(seed=11, rounds=3, ticks=6),
+        {f"seat_{i}": random_seat for i in range(4)}, events.append,
+    )
+    assert out.status == "completed" and out.metrics["rounds_played"] == 3
+    assert out.metrics["ledger_conserved"] == 1.0
+    settled = [e.data for e in events if e.kind == "round.settled"]
+    assert [s["round"] for s in settled] == [1, 2, 3]
+    assert abs(sum(out.metrics[f"pnl_seat_{i}"] for i in range(4))) < 1e-4
 
 
 def test_config_rejects_float_seats_and_init_guards_existing_files(tmp_path: Path) -> None:
@@ -283,7 +350,7 @@ def test_config_rejects_float_seats_and_init_guards_existing_files(tmp_path: Pat
     proj = tmp_path / "five_seat"
     subprocess.run([str(LOOP), "init", str(proj)], check=True, capture_output=True)
     toml = (proj / "contract.toml").read_text()
-    toml = toml.replace("# [params]\n# seats = 4", "[params]\nseats = 5")
+    toml = toml.replace("# [params]\n# seats = 4  # 4 or 5", "[params]\nseats = 5")
     (proj / "contract.toml").write_text(toml)
     subprocess.run(
         [str(LOOP), "run", str(proj), "-s", "5@policy:random", "--seed", "3", "--quiet"],
