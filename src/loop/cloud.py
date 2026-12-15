@@ -1,12 +1,10 @@
-"""100% cloud orchestration: 1 trial = 1 remote `loop run --single-trial` worker, whose
-sealed trial dir syncs back to `<job_dir>/<trial_id>/`; a worker that crashes or never seals
-becomes a sealed `Outcome("error", "infra")` in `job.log`, never a lost or cancelled sibling."""
+"""100% cloud orchestration: 1 trial = 1 remote `loop run --single-trial` worker."""
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
-import functools
 import gzip
 import importlib
 import io
@@ -14,8 +12,8 @@ import json
 import os
 import re
 import shlex
+import shutil
 import tarfile
-import time
 import uuid
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -45,9 +43,11 @@ def _contract_files(path: Path) -> tuple[dict[str, Path], str]:
         return {path.name: path}, path.name
     if not (path / "contract.py").is_file():
         raise ValueError(f"contract must be a file or a directory with contract.py: {path}")
-    rel = {p.relative_to(path): p for p in sorted(path.rglob("*")) if p.is_file()}
+    rel = {p.relative_to(path): p for p in sorted(path.rglob("*"))
+           if p.is_file() and not p.is_symlink()}
     return {r.as_posix(): p for r, p in rel.items()
-            if not any(x.startswith(".") or x == "__pycache__" for x in r.parts)}, "contract.py"
+            if r.parts[0] != "runs"
+            and not any(x.startswith(".") or x == "__pycache__" for x in r.parts)}, "contract.py"
 
 
 def _archive(files: dict[str, tuple[bytes, int]]) -> bytes:
@@ -107,11 +107,16 @@ async def run_cloud_job(provider: str, contract_path: Path, trials: list[Trial],
             return outcome
         log_line(job_dir, f"{bundle['trial_id']} {provider} worker failed: {failure}")
         trial_dir.mkdir(parents=True, exist_ok=True)
+        for name in ("result.json", "result.json.tmp"):
+            if (p := trial_dir / name).is_dir():
+                shutil.rmtree(p)
         outcome = Outcome("error", "infra", reason=f"cloud {provider} worker: {failure}")
         write_result(trial_dir, outcome, {"cloud": provider, "trial": bundle["spec"]["trial"]})
         return outcome
 
-    return list(await asyncio.gather(*(one(b) for b in bundles)))
+    async with asyncio.TaskGroup() as tg:
+        tasks = [tg.create_task(one(b)) for b in bundles]
+    return [t.result() for t in tasks]
 
 
 def _sdk(module: str) -> Any:
@@ -124,89 +129,117 @@ def _sdk(module: str) -> Any:
 
 def _setting(key: str, default: str | None = None) -> str:
     if not (value := os.environ.get(key, default)):
-        raise InfraError(f"set {key} to run trials with --cloud aws")
+        raise InfraError(f"set {key} to run cloud trials")
     return value
 
 
-def _worker_env() -> dict[str, str]:  # what the remote referee and seats need
-    return {k: v for k, v in os.environ.items() if k.endswith("_API_KEY") or k.startswith("LOOP_")}
+def _worker_env() -> dict[str, str]:  # LLM keys + MCP vars only; never control-plane secrets
+    return {k: v for k, v in os.environ.items()
+            if (k.endswith("_API_KEY") and k != "DAYTONA_API_KEY")
+            or (k.startswith("LOOP_") and not k.startswith(("LOOP_AWS_", "LOOP_WORKER_")))}
 
 
 def _remote_script(fetch: str = "", push: str = "") -> str:
     """Unpack the bundle, run the trial, then tar the trial dir even if the run failed."""
     run = shlex.join(worker_command(f"{REMOTE_ROOT}/{SPEC_FILE}", f"{REMOTE_ROOT}/trial"))
-    pip = shlex.quote(_setting("LOOP_WORKER_PIP", "loops-cli"))
+    pip = shlex.join(shlex.split(_setting("LOOP_WORKER_PIP", "loops-cli")))
     setup = [f"mkdir -p {REMOTE_ROOT}", fetch, f"tar xzf {REMOTE_BUNDLE} -C {REMOTE_ROOT}",
              f"(command -v loop >/dev/null || pip install -q {pip})",
              f"cd {REMOTE_ROOT}"]
     script = " && ".join(s for s in setup if s)
-    return f"{script} && {{ {run}; tar czf {REMOTE_TRIAL_TGZ} -C {REMOTE_ROOT}/trial .; }}; {push}"
+    tail = f" && {push}" if push else ""
+    return f"{script} && {{ {run}; tar czf {REMOTE_TRIAL_TGZ} -C {REMOTE_ROOT}/trial .; }}{tail}"
+
+
+async def _quiet(fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> None:
+    with contextlib.suppress(Exception):
+        await asyncio.to_thread(fn, *args, **kwargs)
 
 
 def _unpack(archive: bytes, out_dir: Path) -> None:
+    """Safely extract regular files/dirs only (guards CVE-2025-4517, symlinks, absolute paths)."""
     out_dir.mkdir(parents=True, exist_ok=True)
+    root = out_dir.resolve()
     with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
-        tar.extractall(out_dir, filter="data")  # refuses absolute paths and `..` escapes
+        targets: list[tuple[tarfile.TarInfo, Path]] = []
+        for m in tar.getmembers():
+            dest = (root / m.name).resolve()
+            if (not (m.isreg() or m.isdir()) or m.name.startswith("/") or "\\" in m.name
+                    or ".." in Path(m.name).parts or not dest.is_relative_to(root)
+                    or (m.isreg() and dest == root)):
+                raise InfraError(f"refusing unsafe tar member: {m.name!r}")
+            targets.append((m, dest))
+        for m, dest in targets:
+            if m.isdir():
+                dest.mkdir(parents=True, exist_ok=True)
+            else:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                with tar.extractfile(m) as src:  # type: ignore[union-attr]
+                    dest.write_bytes(src.read())
 
 
-def _run_daytona(bundle: dict[str, Any], out_dir: Path) -> None:
-    client = _sdk("daytona").Daytona()
-    sandbox = client.create()
+async def _run_daytona(bundle: dict[str, Any], out_dir: Path) -> None:
+    client = await asyncio.to_thread(_sdk("daytona").Daytona)
+    sandbox = await asyncio.to_thread(client.create)
     try:
-        sandbox.fs.upload_file(bundle["archive"], REMOTE_BUNDLE)
-        sandbox.process.exec(f"bash -c {shlex.quote(_remote_script())}", env=_worker_env(),
-                             timeout=WORKER_TIMEOUT_SEC)
-        _unpack(sandbox.fs.download_file(REMOTE_TRIAL_TGZ), out_dir)
+        await asyncio.to_thread(sandbox.fs.upload_file, bundle["archive"], REMOTE_BUNDLE)
+        await asyncio.to_thread(sandbox.process.exec, f"bash -c {shlex.quote(_remote_script())}",
+                                env=_worker_env(), timeout=WORKER_TIMEOUT_SEC)
+        archive = await asyncio.to_thread(sandbox.fs.download_file, REMOTE_TRIAL_TGZ)
     finally:
-        client.delete(sandbox)
-
-
-def _run_modal(bundle: dict[str, Any], out_dir: Path) -> None:
-    modal = _sdk("modal")
-    sandbox = modal.Sandbox.create(
-        app=modal.App.lookup("loop-cloud", create_if_missing=True),
-        image=modal.Image.debian_slim().pip_install(_setting("LOOP_WORKER_PIP", "loops-cli")),
-        secrets=[modal.Secret.from_dict(_worker_env())], timeout=WORKER_TIMEOUT_SEC)
-    try:
-        with sandbox.open(REMOTE_BUNDLE, "wb") as f:
-            f.write(bundle["archive"])
-        sandbox.exec("bash", "-c", _remote_script()).wait()
-        with sandbox.open(REMOTE_TRIAL_TGZ, "rb") as f:
-            archive = f.read()
-    finally:
-        sandbox.terminate()
+        await _quiet(client.delete, sandbox)
     _unpack(archive, out_dir)
 
 
-def _run_aws(bundle: dict[str, Any], out_dir: Path) -> None:
+async def _run_modal(bundle: dict[str, Any], out_dir: Path) -> None:
+    modal, pkgs = _sdk("modal"), shlex.split(_setting("LOOP_WORKER_PIP", "loops-cli"))
+    sandbox = await asyncio.to_thread(
+        modal.Sandbox.create, app=modal.App.lookup("loop-cloud", create_if_missing=True),
+        image=modal.Image.debian_slim().pip_install(*pkgs),
+        secrets=[modal.Secret.from_dict(_worker_env())], timeout=WORKER_TIMEOUT_SEC)
+    try:
+        await asyncio.to_thread(sandbox.filesystem.write_bytes, bundle["archive"], REMOTE_BUNDLE)
+        proc = await asyncio.to_thread(sandbox.exec, "bash", "-c", _remote_script())
+        await asyncio.to_thread(proc.wait)
+        archive = await asyncio.to_thread(sandbox.filesystem.read_bytes, REMOTE_TRIAL_TGZ)
+    finally:
+        await _quiet(sandbox.terminate)
+    _unpack(archive, out_dir)
+
+
+async def _run_aws(bundle: dict[str, Any], out_dir: Path) -> None:
     """AWS Batch job per trial; the bundle and the sealed trial travel through S3."""
     boto3 = _sdk("boto3")
     bucket, queue, definition = (_setting(f"LOOP_AWS_{k}")
                                  for k in ("BUCKET", "JOB_QUEUE", "JOB_DEFINITION"))
     prefix = f"loop-cloud/{bundle['trial_id']}-{uuid.uuid4().hex[:12]}/"
-    url, job_id, job = f"s3://{bucket}/{prefix}", None, {"status": "SUBMITTED"}
+    u = f"s3://{bucket}/{prefix}"
+    script = _remote_script(fetch=f"aws s3 cp {shlex.quote(u + 'bundle.tgz')} {REMOTE_BUNDLE}",
+                            push=f"aws s3 cp {REMOTE_TRIAL_TGZ} {shlex.quote(u + 'trial.tgz')}")
     s3, batch = boto3.client("s3"), boto3.client("batch")
-    s3.put_object(Bucket=bucket, Key=f"{prefix}bundle.tgz", Body=bundle["archive"])
-    script = _remote_script(fetch=f"aws s3 cp {url}bundle.tgz {REMOTE_BUNDLE}",
-                            push=f"aws s3 cp {REMOTE_TRIAL_TGZ} {url}trial.tgz")
+    job_id, job = None, {"status": "SUBMITTED"}
     try:
-        job_id = batch.submit_job(
-            jobName=f"loop-{bundle['trial_id']}"[:128], jobQueue=queue, jobDefinition=definition,
+        await asyncio.to_thread(s3.put_object, Bucket=bucket, Key=f"{prefix}bundle.tgz",
+                                Body=bundle["archive"])
+        job_id = (await asyncio.to_thread(
+            batch.submit_job, jobName=f"loop-{bundle['trial_id'].replace('.', '-')}"[:128],
+            jobQueue=queue, jobDefinition=definition,
             containerOverrides={"command": ["bash", "-c", script], "environment": [
                 {"name": k, "value": v} for k, v in _worker_env().items()]},
-            timeout={"attemptDurationSeconds": WORKER_TIMEOUT_SEC})["jobId"]
-        while (job := batch.describe_jobs(jobs=[job_id])["jobs"][0])["status"] not in _DONE:
-            time.sleep(POLL_SEC)
+            timeout={"attemptDurationSeconds": WORKER_TIMEOUT_SEC}))["jobId"]
+        while (job := (await asyncio.to_thread(
+                batch.describe_jobs, jobs=[job_id]))["jobs"][0])["status"] not in _DONE:
+            await asyncio.sleep(POLL_SEC)
         if job["status"] == "FAILED":
             raise InfraError(f"aws batch job {job_id} FAILED: {job.get('statusReason', '')}")
-        _unpack(s3.get_object(Bucket=bucket, Key=f"{prefix}trial.tgz")["Body"].read(), out_dir)
+        obj = await asyncio.to_thread(s3.get_object, Bucket=bucket, Key=f"{prefix}trial.tgz")
+        archive = await asyncio.to_thread(obj["Body"].read)
     finally:
         if job_id is not None and job["status"] not in _DONE:
-            batch.terminate_job(jobId=job_id, reason="loop cloud worker aborted")
+            await _quiet(batch.terminate_job, jobId=job_id, reason="loop cloud worker aborted")
         for name in ("bundle.tgz", "trial.tgz"):
-            s3.delete_object(Bucket=bucket, Key=f"{prefix}{name}")
+            await _quiet(s3.delete_object, Bucket=bucket, Key=f"{prefix}{name}")
+    _unpack(archive, out_dir)
 
 
-DISPATCHERS: dict[str, WorkerFn] = {  # blocking SDK calls run off the event loop
-    name: functools.partial(asyncio.to_thread, run)
-    for name, run in (("daytona", _run_daytona), ("aws", _run_aws), ("modal", _run_modal))}
+DISPATCHERS: dict[str, WorkerFn] = {"daytona": _run_daytona, "aws": _run_aws, "modal": _run_modal}

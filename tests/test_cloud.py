@@ -387,24 +387,17 @@ async def test_daytona_sandbox_is_deleted_even_when_exec_fails(
 def _fake_modal(fs: dict[str, bytes], log: list[Any], trial_tgz: bytes) -> types.ModuleType:
     mod = types.ModuleType("modal")
 
-    class _File(io.BytesIO):
-        def __init__(self, path: str, mode: str) -> None:
-            super().__init__(fs.get(path, b"") if "r" in mode else b"")
-            self.path, self.mode_ = path, mode
-
-        def close(self) -> None:
-            if "w" in self.mode_:
-                fs[self.path] = self.getvalue()
-            super().close()
-
     class Sandbox:
+        def __init__(self) -> None:
+            self.filesystem = types.SimpleNamespace(
+                write_bytes=lambda data, path: fs.__setitem__(path, data),
+                read_bytes=lambda path: fs[path],
+            )
+
         @staticmethod
         def create(*args: Any, **kwargs: Any) -> Sandbox:
             log.append(("create", kwargs))
             return Sandbox()
-
-        def open(self, path: str, mode: str = "r") -> _File:
-            return _File(path, mode)
 
         def exec(self, *args: str, **kwargs: Any) -> Any:
             log.append(("exec", args))
@@ -521,4 +514,73 @@ async def test_aws_failed_batch_job_and_missing_config_are_infra(
     [outcome] = await cloud.run_cloud_job("aws", SEALED_BID, [_trial(0)], tmp_path / "job")
     assert outcome.fault == "infra" and "FAILED" in outcome.reason
     assert "spot reclaimed" in outcome.reason
+    assert store == {}
+
+
+@pytest.mark.parametrize("kind", ["traversal", "absolute", "symlink", "hardlink"])
+def test_unpack_refuses_tarslip_and_links(tmp_path: Path, kind: str) -> None:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        if kind == "traversal":
+            info = tarfile.TarInfo("../escape.txt")
+            info.size = 1
+            tar.addfile(info, io.BytesIO(b"x"))
+        elif kind == "absolute":
+            info = tarfile.TarInfo("/etc/passwd")
+            info.size = 1
+            tar.addfile(info, io.BytesIO(b"x"))
+        elif kind == "symlink":
+            info = tarfile.TarInfo("link")
+            info.type, info.linkname = tarfile.SYMTYPE, "/etc/passwd"
+            tar.addfile(info)
+        else:
+            info = tarfile.TarInfo("hlink")
+            info.type, info.linkname = tarfile.LNKTYPE, "events.jsonl"
+            tar.addfile(info)
+    with pytest.raises(InfraError):
+        cloud._unpack(buf.getvalue(), tmp_path / "out")
+    assert not (tmp_path / "escape.txt").exists()
+
+
+def test_bundle_skips_symlinks_and_runs_and_worker_env_drops_control_keys(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    secret = tmp_path / "host_secret.txt"
+    secret.write_text("TOP_SECRET", encoding="utf-8")
+    cdir = tmp_path / "my_contract"
+    (cdir / "runs" / "old").mkdir(parents=True)
+    (cdir / "contract.py").write_text("# ok\n", encoding="utf-8")
+    (cdir / "runs" / "old" / "events.jsonl").write_text("stale\n", encoding="utf-8")
+    (cdir / "leak.txt").symlink_to(secret)
+    bundle = cloud.package_bundle(cdir, _trial(0), {})
+    with tarfile.open(fileobj=io.BytesIO(bundle["archive"]), mode="r:gz") as tar:
+        names = tar.getnames()
+    assert "contract.py" in names and "leak.txt" not in names
+    assert not any(n.startswith("runs/") for n in names)
+    monkeypatch.setenv("DAYTONA_API_KEY", "daytona-secret")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "ant-secret")
+    monkeypatch.setenv("LOOP_AWS_BUCKET", "bkt")
+    monkeypatch.setenv("LOOP_MCP_PUBLIC_URL", "https://mcp.example")
+    wenv = cloud._worker_env()
+    assert "DAYTONA_API_KEY" not in wenv and "LOOP_AWS_BUCKET" not in wenv
+    assert wenv["ANTHROPIC_API_KEY"] == "ant-secret"
+    assert wenv["LOOP_MCP_PUBLIC_URL"] == "https://mcp.example"
+
+
+async def test_aws_cancellation_terminates_job_and_cleans_s3(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store: dict[str, bytes] = {}
+    log: list[Any] = []
+    mod = _fake_boto3(store, log, b"", final="RUNNING")
+    monkeypatch.setitem(sys.modules, "boto3", mod)
+    monkeypatch.setattr(cloud, "POLL_SEC", 0.05)
+    monkeypatch.setenv("LOOP_AWS_BUCKET", "bkt")
+    monkeypatch.setenv("LOOP_AWS_JOB_QUEUE", "q")
+    monkeypatch.setenv("LOOP_AWS_JOB_DEFINITION", "jd")
+    coro = cloud.run_cloud_job("aws", SEALED_BID, [_trial(0)], tmp_path / "j")
+    task = asyncio.ensure_future(coro)
+    await asyncio.sleep(0.03)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert any(e[0] == "terminate" for e in log if isinstance(e, tuple))
     assert store == {}
