@@ -16,7 +16,7 @@ import string
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, Protocol, get_args
 
 EVENTS_VERSION = "loop-events/1"
 OBSERVE_SEC = 30.0  # how long an idle driven seat long-polls `observe()`
@@ -24,25 +24,21 @@ SEAT_GRACE_SEC = 0.5  # time seats get to see "ended" before being cancelled
 
 _SEAT_ID = r"[a-z0-9][a-z0-9_-]{0,47}"  # also a safe path component: no "/", no ".."
 _LENS = re.compile(rf"public|seat:({_SEAT_ID})")
-_ON_NO_ACTION = ("void", "env_managed")
-_STATUSES = ("completed", "void", "paused", "error")
-_FAULTS = ("agent", "env", "infra", "timeout", "limit", None)
 
 Vis = str | tuple[str, ...]  # "public" | "kernel" | non-empty (seat_id, ...)
 Status = Literal["completed", "void", "paused", "error"]
-Fault = Literal["agent", "env", "infra", "timeout", "limit"] | None
+Fault = Literal["agent", "env", "infra", "timeout", "limit", None]
+OnNoAction = Literal["void", "env_managed"]
 
 
 class InfraError(Exception):
     """The harness failed, not the agent or the contract: the trial is retried."""
 
 
-def _require(value: Any, allowed: tuple, what: str) -> None:
+def _require(value: Any, literal: Any, what: str) -> None:
+    allowed = get_args(literal)
     if value not in allowed:
         raise ValueError(f"{what} must be one of {allowed}, got {value!r}")
-
-
-# ------------------------------------------------------------------ dataclasses
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,12 +108,12 @@ class SeatSpec:
 
     seat_id: str
     role: str
-    on_no_action: Literal["void", "env_managed"] = "void"
+    on_no_action: OnNoAction = "void"
 
     def __post_init__(self) -> None:
         if not isinstance(self.seat_id, str) or not re.fullmatch(_SEAT_ID, self.seat_id):
             raise ValueError(f"seat_id must match ^{_SEAT_ID}$: {self.seat_id!r}")
-        _require(self.on_no_action, _ON_NO_ACTION, "on_no_action")
+        _require(self.on_no_action, OnNoAction, "on_no_action")
 
 
 @dataclass(frozen=True, slots=True)
@@ -145,8 +141,8 @@ class Outcome:
     reason: str = ""
 
     def __post_init__(self) -> None:
-        _require(self.status, _STATUSES, "status")
-        _require(self.fault, _FAULTS, "fault")
+        _require(self.status, Status, "status")
+        _require(self.fault, Fault, "fault")
 
     def public(self) -> dict[str, Any]:
         """The projection every lens may see: error reasons (raw exception text) are dropped."""
@@ -162,9 +158,6 @@ class EnvContext:
     trial: Trial
     emit: Callable[..., Event]
     rng: Callable[[str, Any], random.Random]
-
-
-# -------------------------------------------------------------------- protocols
 
 
 class ActionPort(Protocol):
@@ -190,9 +183,6 @@ class Environment(Protocol):
 
 # A seat runs until it observes `status == "ended"`; it gets its own port and RNG, nothing else.
 SeatRunner = Callable[[str, ActionPort, random.Random], Awaitable[None]]
-
-
-# ---------------------------------------------------------------- redact + rng
 
 
 def redact(events: Iterable[Event], lens: str) -> list[Event]:
@@ -314,9 +304,6 @@ async def random_seat(seat_id: str, port: ActionPort, rng: random.Random) -> Non
             await port.act(seat_id, obs.action_token, spec.name,
                            random_payload(spec.json_schema, rng))
             await asyncio.sleep(0)  # a contract that keeps rejecting must not starve the loop
-
-
-# ------------------------------------------------------------------- the port
 
 
 class MediatedPort:
@@ -441,6 +428,7 @@ class MediatedPort:
             if error:
                 return ActionAck("rejected", "schema_invalid", error)
             # Logged before the contract applies it, so its consequences follow it in the log.
+            # The log and the contract each get their own copy: neither can alter the other's.
             self.emit("action", {"action_id": action_id, "name": name,
                                  "payload": json.loads(call)[1]}, vis=(seat_id,), seat=seat_id)
             ack = await self.env.act(seat_id, action_id, name, json.loads(call)[1])
@@ -481,9 +469,6 @@ def seat_port(port: MediatedPort, seat_id: str) -> ActionPort:
             return await port.act(seat_id, action_id, name, payload)
 
     return SeatPort()
-
-
-# ------------------------------------------------------------------- runtime
 
 
 def _error(fault: Fault, what: str, exc: BaseException) -> Outcome:
