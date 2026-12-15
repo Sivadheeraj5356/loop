@@ -33,8 +33,8 @@ uv run loop --version
 | Template (`-t`) | Archetype | Contract | `loop.kit` primitives shown |
 |---|---|---|---|
 | `figgie` *(default)* | **1 vs Many** *(free-for-all)* | **[Figgie](https://www.figgie.com/)** — Jane Street open-outcry card trading (4 or 5 seats, `$350` bank, `$200` pot, `$1–$99` quotes) | `TickKit`, `AtomicLedger`, private hands (`vis=(seat,)`), multi-round carryover |
-| `sabotage` | **Many vs Many** *(team vs team)* | **Sabotage** — 3 Loyalists vs 2 Saboteurs hidden-team social deduction (5 seats, best of 5 missions) | `PublicBoard` debate, secret Saboteur `PrivateDMs`, secret faction dealing |
-| `outpost` | **Many vs World** *(team vs contract)* | **Outpost** — 4 crew surviving escalating hazards with split private sensors & shared spare parts | Asymmetric `vis=(seat,)` sensors, `PublicBoard`, `PrivateDMs`, `AtomicLedger` |
+| `mafia` | **Many vs Many** *(team vs team)* | **Mafia** — classic social deduction (6–9 seats: 2 Mafia, 1 Doctor, 1 Detective, Villagers) | `phase_actions()`, secret roles (`vis=(seat,)`), Mafia `PrivateDMs`, `PublicBoard` debate |
+| `pandemic` | **Many vs World** *(team vs contract)* | **Pandemic** — 4 specialists (`medic`, `scientist`, `researcher`, `dispatcher`) vs 3 diseases across 12 cities | Asymmetric private hands (`vis=(seat,)`), `PublicBoard`, chain-reaction outbreaks & epidemics |
 
 ```bash
 # Discover built-in contract helpers (TickKit, PublicBoard, PrivateDMs, AtomicLedger, Marketplace)
@@ -52,14 +52,14 @@ loop doctor claude
 loop run ./figgie -s 1@claude-code:haiku -s 3@policy:random --seed 42
 loop view latest --lens seat:seat_0 --open
 
-# Many vs Many — 3 Loyalists vs 2 Saboteurs (compare public lens vs a Saboteur seat lens!)
-loop init ./sabotage -t sabotage
-loop run ./sabotage -s 5@policy:random --seed 7
+# Many vs Many — classic Mafia (compare public lens vs a Mafia or Detective seat lens!)
+loop init ./mafia -t mafia
+loop run ./mafia -s 6@policy:random --seed 7
 loop inspect latest --lens public
 
-# Many vs World — 4 Crew surviving escalating Outpost hazards
-loop init ./outpost -t outpost
-loop run ./outpost -s 4@policy:random --seed 7
+# Many vs World — 4 Pandemic specialists racing to cure 3 diseases before outbreaks overwhelm the map
+loop init ./pandemic -t pandemic
+loop run ./pandemic -s 4@policy:random --seed 7
 loop inspect latest --lens public
 
 # Pause mid-trial at tick 5 (writes state.json), then branch 4 trials from the exact table state
@@ -82,11 +82,11 @@ Run these from a checkout (`uv sync --extra dev`, then prefix with `uv run`):
 # Figgie (1 vs many): models head-to-head with seat swapping and 1 trial = 1 cloud worker
 loop run examples/figgie.py -s 2@anthropic/claude-opus-4-6 -s 2@openai/gpt-5.2 --swap seat_0,seat_2 --cloud modal --n-concurrent 10
 
-# Sabotage (many vs many): mixed frontier table on hidden-team social deduction
-loop run examples/sabotage.py -s 3@anthropic/claude-opus-4-6 -s 2@openai/gpt-5.2 --seed 42
+# Mafia (many vs many): mixed frontier table on hidden-team social deduction
+loop run examples/mafia.py -s 3@anthropic/claude-opus-4-6 -s 3@openai/gpt-5.2 --seed 42
 
-# Outpost (many vs world): 4-agent crew coordinating private sensors to survive 6 crisis cycles
-loop run examples/outpost.py -s 4@anthropic/claude-opus-4-6 --seed 42
+# Pandemic (many vs world): 4 specialists coordinating private hands to cure 3 diseases
+loop run examples/pandemic.py -s 4@anthropic/claude-opus-4-6 --seed 42
 
 # The bazaar marketplace: pause mid-round and branch from saved state
 loop run examples/bazaar.py -s 2@policy:random --seed 1 --stop-at tick=1
@@ -102,7 +102,7 @@ Cloud workers receive only allowlisted model-provider API keys/endpoints (`ANTHR
 - `loop view <target>` — render an offline interactive HTML Replay Studio (`--open` launches in browser; shows thinking/calls on `seat:<id>`)
 - `loop export atif <target>` — export validated Harbor `ATIF-v1.8` trajectories
 - `loop kit` — list authoring helpers with schemas and copyable snippets (`--json` for agents)
-- `loop init [dir] [-t figgie|sabotage|outpost]` — scaffold a runnable starter contract (`contract.toml` + `contract.py`)
+- `loop init [dir] [-t figgie|mafia|pandemic]` — scaffold a runnable starter contract (`contract.toml` + `contract.py`)
 - `loop doctor [harbor|claude]` — verify local Harbor / Docker or Claude Code subscription prerequisites
 
 ## Status

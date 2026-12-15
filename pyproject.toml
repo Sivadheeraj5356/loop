@@ -56,8 +56,8 @@ packages = ["src/loop"]
 
 [tool.hatch.build.targets.wheel.force-include]
 "examples/figgie.py" = "loop/figgie.template"
-"examples/sabotage.py" = "loop/sabotage.template"
-"examples/outpost.py" = "loop/outpost.template"
+"examples/mafia.py" = "loop/mafia.template"
+"examples/pandemic.py" = "loop/pandemic.template"
 
 [tool.ruff]
 target-version = "py311"

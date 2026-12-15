@@ -32,10 +32,10 @@ Target = Annotated[str, typer.Argument(help="Job id, job or trial directory, or 
 Lens = Annotated[str, Opt(help="public | seat:<id>")]
 AsJson = Annotated[bool, Opt("--json", help="Print one JSON object.")]
 OutFile = Annotated[Path | None, Opt("--output", "-o", help="Write here instead of stdout.")]
-Template = Annotated[str, Opt("-t", "--template", help="figgie | sabotage | outpost")]
+Template = Annotated[str, Opt("-t", "--template", help="figgie | mafia | pandemic")]
 TEMPLATES = {"figgie": (4, "# seats = 4  # 4 or 5\n# rounds = 1\n# ticks = 20"),
-             "sabotage": (5, "# 5 seats: 3 Loyalists vs 2 Saboteurs"),
-             "outpost": (4, '# cycles = 6\n# difficulty = "normal"  # normal | hard')}
+             "mafia": (6, "# seats = 6  # 6..9 (2 Mafia, Doc, Det)\n# max_days = 6"),
+             "pandemic": (4, '# max_rounds = 12\n# difficulty = "normal"  # normal | hard')}
 SCAFFOLD_TOML = ('# loop terminology: multi-agent games are "contracts" (never "sims").\n'
                  '[contract]\nid = "{name}"\nversion = "0.1.0"\nseats = {seats}\n'
                  '# [params]\n{params}\n')
@@ -535,7 +535,7 @@ def _load_template(kind: str) -> str:
 @app.command()
 def init(directory: Annotated[Path | None, typer.Argument(help="Target dir.")] = None,
          template: Template = "figgie") -> None:
-    """Scaffold a starter contract: figgie (1vMany), sabotage (ManyvMany), outpost (ManyvWorld)."""
+    """Scaffold a starter contract: figgie (1vMany), mafia (ManyvMany), pandemic (ManyvWorld)."""
     if template not in TEMPLATES:
         raise _fail(f"unknown template {template!r}; expected {', '.join(TEMPLATES)}")
     target = directory or Path(template)
