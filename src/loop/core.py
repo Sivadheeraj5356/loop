@@ -162,6 +162,10 @@ class Outcome:
                 "reason": reason}
 
 
+def _no_boundary(_label: str, _value: Any) -> bool:
+    return False
+
+
 @dataclass(slots=True)
 class EnvContext:
     """What an environment holds of the kernel. Seats never receive one."""
@@ -169,6 +173,7 @@ class EnvContext:
     trial: Trial
     emit: Callable[..., Event]
     rng: Callable[[str, Any], random.Random]
+    boundary: Callable[[str, Any], bool] = _no_boundary
 
 
 class ActionPort(Protocol):
@@ -348,14 +353,15 @@ class MediatedPort:
     """
 
     def __init__(self, env: Environment, trial: Trial,
-                 sink: Callable[[Event], None] | None = None) -> None:
-        self.env, self.events, self._sink = env, [], sink
+                 sink: Callable[[Event], None] | None = None, *,
+                 stop_at: tuple[str, Any] | None = None) -> None:
+        self.env, self.events, self._sink, self._stop_at = env, [], sink, stop_at
         self.specs = {s.seat_id: s for s in env.seats(trial.params)}
         if not self.specs or set(self.specs) != {seat_id for seat_id, _ in trial.seats}:
             raise ValueError(f"trial binds seats {[s for s, _ in trial.seats]} but the contract"
                              f" declares {list(self.specs)}")
         self.ctx = EnvContext(trial, self.emit, lambda stream, key: make_rng(
-            trial.seed, trial.branch, stream, key))
+            trial.seed, trial.branch, stream, key), self._boundary)
         self._views: dict[str, list[Event]] = {s: [] for s in self.specs}
         self._turn = dict.fromkeys(self.specs, 0)  # decisions opened so far, per seat
         self._open: set[str] = set()  # seats whose latest decision is still open
@@ -367,6 +373,22 @@ class MediatedPort:
         self.changed = asyncio.Event()  # replaced on every wake-up, so waiters never poll
         self.ended = False
         self.env_error: Exception | None = None  # set by the first contract crash
+        self.paused_state: dict[str, Any] | None = None
+
+    def _boundary(self, label: str, value: Any) -> bool:
+        if self._stop_at is None or label != self._stop_at[0]:
+            return False
+        target = self._stop_at[1]
+        if value != target or isinstance(value, bool) != isinstance(target, bool):
+            return False
+        save = getattr(self.env, "save_state", None)
+        if not callable(save):
+            raise TypeError(f"{type(self.env).__name__} does not implement save_state()")
+        state = save()
+        if not isinstance(state, dict):
+            raise TypeError(f"save_state() must return a dict, got {type(state).__name__}")
+        self.paused_state = json.loads(json.dumps(state, sort_keys=True, allow_nan=False))
+        return True
 
     def _wake(self) -> None:
         self.changed.set()
@@ -527,9 +549,12 @@ def _error(fault: Fault, what: str, exc: BaseException) -> Outcome:
 
 async def run_trial(env: Environment, trial: Trial, runners: dict[str, SeatRunner],
                     sink: Callable[[Event], None] | None = None, *,
-                    trial_timeout_sec: float = 60.0, connect_timeout_sec: float = 30.0) -> Outcome:
+                    trial_timeout_sec: float = 60.0, connect_timeout_sec: float = 30.0,
+                    stop_at: tuple[str, Any] | None = None,
+                    initial_state: dict[str, Any] | None = None,
+                    on_pause: Callable[[dict[str, Any]], None] | None = None) -> Outcome:
     """Run one trial to an `Outcome`. On return no seat task survives and `env.close()` ran."""
-    port = MediatedPort(env, trial, sink)
+    port = MediatedPort(env, trial, sink, stop_at=stop_at)
     if set(port.specs) - set(runners):
         raise ValueError(f"no runner for seats {sorted(set(port.specs) - set(runners))}")
     port.emit("trial.start", {"contract": trial.contract, "seats": list(port.specs),
@@ -538,13 +563,16 @@ async def run_trial(env: Environment, trial: Trial, runners: dict[str, SeatRunne
                              "params": trial.params, "seed": trial.seed}, vis="kernel")
     try:
         try:
-            outcome = await _play(port, runners, trial_timeout_sec, connect_timeout_sec)
+            outcome = await _play(port, runners, trial_timeout_sec, connect_timeout_sec,
+                                  initial_state)
         finally:
             await env.close(port.ctx)
     except InfraError as exc:
         outcome = _error("infra", "harness", exc)
     except Exception as exc:
         outcome = _error("env", "contract", port.env_error or exc)
+    if outcome.status == "paused" and port.paused_state is not None and on_pause is not None:
+        on_pause(json.loads(json.dumps(port.paused_state, sort_keys=True, allow_nan=False)))
     try:
         port.emit("trial.end", outcome.public())
     except (TypeError, ValueError) as exc:  # the contract's metrics are not JSON
@@ -554,8 +582,13 @@ async def run_trial(env: Environment, trial: Trial, runners: dict[str, SeatRunne
 
 
 async def _play(port: MediatedPort, runners: dict[str, SeatRunner], trial_timeout_sec: float,
-                connect_timeout_sec: float) -> Outcome:
+                connect_timeout_sec: float, initial_state: dict[str, Any] | None) -> Outcome:
     trial = port.ctx.trial
+    if initial_state is not None:
+        restore = getattr(port.env, "restore_state", None)
+        if not callable(restore):
+            raise TypeError(f"{type(port.env).__name__} does not implement restore_state()")
+        restore(json.loads(json.dumps(initial_state, allow_nan=False)))
     await port.env.start(port.ctx)  # seats start only once the contract has dealt
     tasks = {s: asyncio.ensure_future(runners[s](
         s, seat_port(port, s), make_rng(trial.seed, trial.branch, "seat", s))) for s in port.specs}

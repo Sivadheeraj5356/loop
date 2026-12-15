@@ -236,7 +236,7 @@ def test_value_dataclasses_match_spec_v8_field_order() -> None:
     assert fields(Trial) == ["trial_id", "contract", "params", "seed", "branch", "seats",
                              "from_state", "tags"]
     assert fields(Outcome) == ["status", "fault", "metrics", "reason"]
-    assert fields(EnvContext) == ["trial", "emit", "rng"], "no raw log, no trial_dir"
+    assert fields(EnvContext) == ["trial", "emit", "rng", "boundary"], "no raw log, no trial_dir"
     obs = ObsBatch("waiting", 0, None, ())
     assert obs.deadline_s is None
     ack = ActionAck("rejected", "idempotency_conflict")
