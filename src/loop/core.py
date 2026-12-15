@@ -472,7 +472,8 @@ class MediatedPort:
             spec = next((s for s in self.action_specs(seat_id) if s.name == name), None)
             if spec is None:
                 return ActionAck("rejected", "unknown_action", name)
-            error = schema_error(payload, spec.json_schema)
+            with self._contract():
+                error = schema_error(payload, spec.json_schema)
             if error:
                 return ActionAck("rejected", "schema_invalid", error)
             # Logged before the contract applies it, so its consequences follow it in the log.
