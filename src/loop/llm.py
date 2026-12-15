@@ -40,7 +40,6 @@ EPHEMERAL = {"type": "ephemeral"}
 @dataclass(frozen=True)
 class _Call:
     """A provider-neutral view of one tool call; `args` is None if it was not valid JSON."""
-
     id: str
     name: str
     args: dict[str, Any] | None
@@ -88,12 +87,10 @@ class _Chat:
     def user(self, text: str) -> None:
         self.history.append({"role": "user", "content": text})
 
-
-async def _post(client: httpx.AsyncClient, url: str, headers: dict[str, str],
-                body: dict[str, Any], timeout: float) -> dict[str, Any]:
-    resp = await client.post(url, headers=headers, json=body, timeout=timeout)
-    resp.raise_for_status()
-    return resp.json()
+    async def _post(self, url: str, body: dict[str, Any], timeout: float) -> dict[str, Any]:
+        resp = await self.client.post(url, headers=self.headers, json=body, timeout=timeout)
+        resp.raise_for_status()  # the native routes: their own `client` and `headers`
+        return resp.json()
 
 
 def _append_log(log: Path | None, request: Any, response: Any) -> None:
@@ -151,8 +148,7 @@ class _AnthropicChat(_Chat):
             body["thinking"] = self.thinking
         if self.effort:
             body["output_config"] = {"effort": self.effort}
-        resp = await _post(self.client, "https://api.anthropic.com/v1/messages", self.headers,
-                           body, timeout)
+        resp = await self._post("https://api.anthropic.com/v1/messages", body, timeout)
         if resp.get("stop_reason") == "refusal":
             _append_log(self.log, body, resp)
             raise RuntimeError(f"model refused: {resp.get('stop_details')}")
@@ -181,12 +177,10 @@ class _OpenAIChat(_Chat):
         body: dict[str, Any] = {
             "model": self.model, "instructions": SYSTEM, "tools": list(self.tools),
             "parallel_tool_calls": False,  # one action per decision
-            "input": list(self.history), "store": False,
-            "include": ["reasoning.encrypted_content"]}
+            "input": list(self.history), "store": False, "include": ["reasoning.encrypted_content"]}
         if self.effort:
             body["reasoning"] = {"effort": self.effort}
-        resp = await _post(self.client, "https://api.openai.com/v1/responses", self.headers,
-                           body, timeout)
+        resp = await self._post("https://api.openai.com/v1/responses", body, timeout)
         if resp.get("status") == "failed":
             err = resp.get("error") or {}
             msg = f"openai response failed: {err.get('code')}: {err.get('message')}"
@@ -238,9 +232,8 @@ class _LiteLLMChat(_Chat):
 
 
 async def _send(chat: Any, deadline: float | None) -> tuple[tuple, float | None]:
-    """One model call through the retry loop shared by all routes. Sleep before a retry is
-    added back to the monotonic `deadline` (never charged to the seat); running out of retries
-    is the harness's failure: `InfraError`, so the trial is rerun."""
+    """One model call through the routes' shared retry loop. A retry's sleep extends the monotonic
+    `deadline` (never charged to the seat); out of retries is `InfraError`: the trial reruns."""
     for attempt in itertools.count():  # leaves by return or raise
         left = HTTP_TIMEOUT_SEC if deadline is None else deadline - time.monotonic()
         try:
@@ -261,8 +254,7 @@ async def _send(chat: Any, deadline: float | None) -> tuple[tuple, float | None]
 
 
 async def _decide(chat: Any, seat_id: str, port: ActionPort, token: str,
-                  deadline_s: float | None, events: list[Event], log: Path,
-                  max_turns: int) -> bool:
+                  deadline_s: float | None, events: list[Event], log: Path, max_turns: int) -> bool:
     """One decision point: talk to the model until the port accepts an action or reports the
     decision gone (True). False if `max_turns` model calls settled nothing."""
     specs = port.action_specs(seat_id)
@@ -325,12 +317,9 @@ def make_llm_seat(model: str, *, trial_dir: Path, transport: httpx.AsyncBaseTran
         log.parent.mkdir(parents=True, exist_ok=True)
         log.unlink(missing_ok=True)
         async with httpx.AsyncClient(transport=transport) as client:
-            if route == "anthropic":
-                chat: Any = _AnthropicChat(name, client, api_key, config, effort)
-            elif route == "openai":
-                chat = _OpenAIChat(name, client, api_key, effort)
-            else:
-                chat = _LiteLLMChat(name, api_key, config, effort)
+            chat: Any = (_AnthropicChat(name, client, api_key, config, effort)
+                         if route == "anthropic" else _OpenAIChat(name, client, api_key, effort)
+                         if route == "openai" else _LiteLLMChat(name, api_key, config, effort))
             cursor, unseen = 0, []
             while True:
                 obs = await port.observe(seat_id, cursor, OBSERVE_SEC)
