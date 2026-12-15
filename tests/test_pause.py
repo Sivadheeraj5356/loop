@@ -1133,7 +1133,8 @@ def test_cli_run_flag_budget_and_pause_options() -> None:
     from loop.cli import app
 
     run_cmd = typer.main.get_command(app).commands["run"]
-    options = [p for p in run_cmd.params if p.param_type_name == "option" and p.name != "help"]
+    options = [p for p in run_cmd.params if p.param_type_name == "option" and p.name != "help"
+               and not getattr(p, "hidden", False)]  # the cloud-worker flags are hidden
     assert len(options) <= 12, [p.name for p in options]
     all_opts = {opt for p in options for opt in p.opts}
     assert "--stop-at" in all_opts and "--from" in all_opts

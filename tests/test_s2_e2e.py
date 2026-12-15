@@ -80,7 +80,8 @@ def test_run_help_stays_within_twelve_options_and_offers_unsafe_host_seats() -> 
     from loop.cli import app
 
     run = typer.main.get_command(app).commands["run"]  # typer may vendor its own click
-    options = [p for p in run.params if p.param_type_name == "option" and p.name != "help"]
+    options = [p for p in run.params if p.param_type_name == "option" and p.name != "help"
+               and not getattr(p, "hidden", False)]  # the cloud-worker flags are hidden
     assert len(options) <= 12, [p.name for p in options]
     assert "unsafe_host_seats" in {p.name for p in options}
     assert any("exec:" in (p.help or "") for p in options)
