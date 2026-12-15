@@ -25,7 +25,6 @@ from typing import Any
 
 import pytest
 
-RED = pytest.mark.xfail(strict=True, reason="S1 red test")
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = ROOT / "examples" / "sealed_bid.py"
 LOOP = Path(sys.executable).parent / "loop"
@@ -74,7 +73,6 @@ def job_root(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return root
 
 
-@RED
 def test_run_seals_a_completed_trial(job_root: Path) -> None:
     (result,) = list((job_root / "jobs").rglob("result.json"))
     data = json.loads(result.read_text())
@@ -82,7 +80,6 @@ def test_run_seals_a_completed_trial(job_root: Path) -> None:
     assert (result.parent / "events.jsonl").exists()
 
 
-@RED
 @pytest.mark.parametrize("lens", LENSES)
 def test_inspect_every_lens_has_contiguous_seq_and_envelope(job_root: Path, lens: str) -> None:
     view, _ = _inspect(job_root, lens)
@@ -96,7 +93,6 @@ def test_inspect_every_lens_has_contiguous_seq_and_envelope(job_root: Path, lens
         assert not _contains_key(events, "seed")
 
 
-@RED
 def test_kernel_lens_has_seed_and_both_secrets(job_root: Path) -> None:
     kernel, raw = _inspect(job_root, "kernel")
     meta = [e for e in kernel["trials"][0]["events"] if e["kind"] == "trial.meta"]
@@ -106,7 +102,6 @@ def test_kernel_lens_has_seed_and_both_secrets(job_root: Path) -> None:
     assert CALLS_CANARY in raw
 
 
-@RED
 @pytest.mark.parametrize(
     ("lens", "own", "foreign"),
     [("public", None, ("seat_0", "seat_1")), ("seat:seat_0", "seat_0", ("seat_1",)),
@@ -124,14 +119,12 @@ def test_canaries_never_cross_lenses(job_root: Path, lens: str, own: Any, foreig
     assert all(e["seat"] == own for e in public_deals)
 
 
-@RED
 def test_inspect_rejects_bad_lens(job_root: Path) -> None:
     for lens in ("seat:", "kernal", "seat_0"):
         proc = _loop(job_root, "inspect", "latest", "--lens", lens, "--json", check=False)
         assert proc.returncode != 0
 
 
-@RED
 def test_live_stream_never_shows_secrets_and_prints_next_hint(tmp_path: Path) -> None:
     proc = _loop(tmp_path, "run", str(EXAMPLE), "-s", "2@policy:random", "--seed", "42")
     kernel, _ = _inspect(tmp_path, "kernel")
@@ -175,7 +168,6 @@ async def _run(seed: int, watched: dict[str, list]) -> tuple[list, Any]:
     return events, out
 
 
-@RED
 async def test_live_observe_seat_1_never_sees_seat_0_secret() -> None:
     watched: dict[str, list] = {}
     events, out = await _run(42, watched)
@@ -188,7 +180,6 @@ async def test_live_observe_seat_1_never_sees_seat_0_secret() -> None:
     assert json.dumps(watched["seat_0"]).count(deals["seat_1"]) == 0
 
 
-@RED
 async def test_same_seed_is_reproducible_and_seed_changes_secrets() -> None:
     def strip(events: list) -> list:  # concurrent seats may interleave: compare as a multiset
         return sorted(

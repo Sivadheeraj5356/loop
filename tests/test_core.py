@@ -30,7 +30,6 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-RED = pytest.mark.xfail(strict=True, reason="S1 red test")
 FIXTURE = Path(__file__).parent / "fixtures" / "sealed_bid.events.jsonl"
 SEAT_POOL = ["seat_0", "seat_1", "seat_10", "seat_1_x", "s"]
 ADD_SCHEMA = {
@@ -165,7 +164,6 @@ async def _ported() -> tuple[Any, Any, Any]:
 # ------------------------------------------------------------------- dataclasses
 
 
-@RED
 def test_event_defaults_frozen_and_golden_roundtrip() -> None:
     import dataclasses
 
@@ -183,7 +181,6 @@ def test_event_defaults_frozen_and_golden_roundtrip() -> None:
         assert set(ev.to_dict()) == {"data", "kind", "seat", "seq", "ts", "v", "vis"}
 
 
-@RED
 @pytest.mark.parametrize("bad_vis", ["seat_0", "PUBLIC", "", ("seat_0", 3)])
 def test_event_rejects_ambiguous_vis_labels(bad_vis: Any) -> None:
     from loop.core import Event
@@ -192,7 +189,6 @@ def test_event_rejects_ambiguous_vis_labels(bad_vis: Any) -> None:
         Event(seq=0, kind="x", data={}, vis=bad_vis)
 
 
-@RED
 def test_value_dataclasses_construct_with_pinned_fields() -> None:
     from loop.core import ActionAck, ActionSpec, ObsBatch, Outcome, SeatSpec, Trial
 
@@ -210,7 +206,6 @@ def test_value_dataclasses_construct_with_pinned_fields() -> None:
     assert out.fault is None and out.metrics == {}
 
 
-@RED
 @pytest.mark.parametrize(
     "kwargs",
     [
@@ -226,7 +221,6 @@ def test_outcome_rejects_unknown_literals(kwargs: dict) -> None:
         Outcome(**kwargs)
 
 
-@RED
 def test_seatspec_rejects_unknown_on_no_action() -> None:
     from loop.core import SeatSpec
 
@@ -236,7 +230,6 @@ def test_seatspec_rejects_unknown_on_no_action() -> None:
         SeatSpec("s", "player", on_no_action="skip")
 
 
-@RED
 def test_protocols_are_runtime_checkable_structural_contracts() -> None:
     from loop.core import ActionPort, EnvContext, Environment, MediatedPort
 
@@ -252,7 +245,6 @@ def test_protocols_are_runtime_checkable_structural_contracts() -> None:
     assert not isinstance(NotAnEnv(), ActionPort)
 
 
-@RED
 def test_envcontext_emit_assigns_contiguous_global_seq() -> None:
     from loop.core import EnvContext
 
@@ -284,7 +276,6 @@ _raw_events = st.lists(
 _lens = st.one_of(st.just("public"), st.sampled_from(SEAT_POOL).map(lambda s: f"seat:{s}"))
 
 
-@RED
 @settings(max_examples=300, deadline=None)
 @given(raw=_raw_events, lens=_lens)
 def test_redact_property_zero_leak_and_contiguous_seq(raw: list, lens: str) -> None:
@@ -302,7 +293,6 @@ def test_redact_property_zero_leak_and_contiguous_seq(raw: list, lens: str) -> N
     assert [e.to_dict() for e in redact(out, lens)] == [e.to_dict() for e in out]
 
 
-@RED
 @pytest.mark.parametrize(
     "lens", ["kernel", "", "seat:", "seat", "Public", "seat_0", "public ", "seat:seat_0:x", None]
 )
@@ -313,7 +303,6 @@ def test_redact_rejects_invalid_lens(lens: Any) -> None:
         redact(_fixture_events(), lens)
 
 
-@RED
 def test_redact_seat_prefix_is_not_substring_match() -> None:
     from loop.core import Event, redact
 
@@ -322,7 +311,6 @@ def test_redact_seat_prefix_is_not_substring_match() -> None:
     assert len(redact(events, "seat:seat_10")) == 1
 
 
-@RED
 @pytest.mark.parametrize(
     ("lens", "present", "absent"),
     [
@@ -347,7 +335,6 @@ def test_golden_fixture_redaction(lens: str, present: list, absent: list) -> Non
     assert out[0].kind == "trial.start" and out[-1].kind == "trial.end"
 
 
-@RED
 def test_golden_fixture_public_view_is_exact() -> None:
     from loop.core import redact
 
@@ -368,7 +355,6 @@ def test_golden_fixture_public_view_is_exact() -> None:
 # --------------------------------------------------------------------------- rng
 
 
-@RED
 def test_make_rng_pinned_derivation_and_determinism() -> None:
     from loop.core import make_rng
 
@@ -382,7 +368,6 @@ def test_make_rng_pinned_derivation_and_determinism() -> None:
     assert [a.random() for _ in range(5)] == [b.random() for _ in range(5)]
 
 
-@RED
 @settings(max_examples=100, deadline=None)
 @given(
     base=st.tuples(st.integers(0, 2**31), st.text(max_size=5), st.text(max_size=5), st.integers()),
@@ -397,7 +382,6 @@ def test_make_rng_distinct_across_seed_branch_stream_key(base: tuple, which: int
     assert [a.random() for _ in range(4)] != [b.random() for _ in range(4)]
 
 
-@RED
 def test_make_rng_isolated_from_global_random_and_hash_seed() -> None:
     from loop.core import make_rng
 
@@ -420,7 +404,6 @@ def test_make_rng_isolated_from_global_random_and_hash_seed() -> None:
     assert outs == {repr(first)}
 
 
-@RED
 def test_ctx_rng_uses_trial_seed_and_branch() -> None:
     from loop.core import EnvContext, SeatSpec, Trial, make_rng
 
@@ -433,7 +416,6 @@ def test_ctx_rng_uses_trial_seed_and_branch() -> None:
 # ------------------------------------------------------------ ActionPort.act()
 
 
-@RED
 async def test_act_identical_replay_returns_stored_ack_without_reapplying() -> None:
     env, ctx, port = await _ported()
     obs = await port.observe("seat_0", 0)
@@ -443,7 +425,6 @@ async def test_act_identical_replay_returns_stored_ack_without_reapplying() -> N
     assert (env.applied, env.total) == (1, 2)
 
 
-@RED
 @pytest.mark.parametrize(("name", "payload"), [("add", {"n": 3}), ("sub", {"n": 2})])
 async def test_act_same_id_different_call_is_idempotency_conflict(name: str, payload: dict) -> None:
     # Once a token is spent, the stored-ack check takes precedence over schema/name validation.
@@ -455,7 +436,6 @@ async def test_act_same_id_different_call_is_idempotency_conflict(name: str, pay
     assert (env.applied, env.total) == (1, 2)
 
 
-@RED
 @pytest.mark.parametrize(
     ("name", "payload"),
     [("add", {"n": 99}), ("add", {"n": "2"}), ("add", {}), ("add", {"n": 1, "x": 0}),
@@ -471,7 +451,6 @@ async def test_rejected_action_does_not_burn_token(name: str, payload: dict) -> 
     assert good.status == "accepted" and env.total == 1
 
 
-@RED
 async def test_concurrent_duplicate_acts_apply_exactly_once() -> None:
     env, ctx, port = await _ported()
     obs = await port.observe("seat_0", 0)
@@ -482,7 +461,6 @@ async def test_concurrent_duplicate_acts_apply_exactly_once() -> None:
     assert all(a == acks[0] and a.status == "accepted" for a in acks)
 
 
-@RED
 async def test_act_rejects_foreign_or_stale_tokens() -> None:
     env, ctx, port = await _ported()
     tok0 = (await port.observe("seat_0", 0)).action_token
@@ -495,7 +473,6 @@ async def test_act_rejects_foreign_or_stale_tokens() -> None:
     assert forged.status == "rejected" and env.applied == 1
 
 
-@RED
 async def test_accepted_action_event_is_seat_private() -> None:
     env, ctx, port = await _ported()
     tok = (await port.observe("seat_0", 0)).action_token
@@ -507,7 +484,6 @@ async def test_accepted_action_event_is_seat_private() -> None:
     assert mine[0].data == {"action_id": tok, "name": "add", "payload": {"n": 2}}
 
 
-@RED
 async def test_observe_is_seat_redacted_contiguous_cursor_stream() -> None:
     env, ctx, port = await _ported()
     ctx.emit("deal", {"canary": "CANARY_S0"}, vis=("seat_0",), seat="seat_0")
@@ -532,7 +508,6 @@ async def test_observe_is_seat_redacted_contiguous_cursor_stream() -> None:
 # ------------------------------------------------------------------- run_trial
 
 
-@RED
 async def test_run_trial_envelope_events_and_seed_only_in_kernel() -> None:
     from loop.core import run_trial
 
@@ -550,7 +525,6 @@ async def test_run_trial_envelope_events_and_seed_only_in_kernel() -> None:
     assert env.closed == 1
 
 
-@RED
 async def test_runners_start_only_after_env_start_ready_barrier() -> None:
     from loop.core import run_trial
 
@@ -567,7 +541,6 @@ async def test_runners_start_only_after_env_start_ready_barrier() -> None:
     assert out.status == "completed", "env.start() time must not count toward trial_timeout_sec"
 
 
-@RED
 async def test_trial_timeout_yields_timeout_fault_and_closes() -> None:
     from loop.core import run_trial
 
@@ -582,7 +555,6 @@ async def test_trial_timeout_yields_timeout_fault_and_closes() -> None:
     assert env.closed == 1
 
 
-@RED
 @pytest.mark.parametrize("fail_in", ["start", "wait"])
 async def test_close_always_runs_when_env_raises(fail_in: str) -> None:
     from loop.core import run_trial
@@ -593,7 +565,6 @@ async def test_close_always_runs_when_env_raises(fail_in: str) -> None:
     assert env.closed == 1
 
 
-@RED
 async def test_close_always_runs_when_seat_runner_raises() -> None:
     from loop.core import run_trial
 
@@ -606,7 +577,6 @@ async def test_close_always_runs_when_seat_runner_raises() -> None:
     assert env.closed == 1
 
 
-@RED
 @pytest.mark.parametrize(
     ("policy", "status", "fault"),
     [("void", "void", "agent"), ("env_managed", "completed", None)],
@@ -663,7 +633,6 @@ _nested = st.tuples(_schemas, _schemas).map(
 )
 
 
-@RED
 @settings(max_examples=200, deadline=None)
 @given(schema=st.one_of(_schemas, _nested), seed=st.integers(0, 2**32))
 def test_random_policy_generates_schema_valid_payloads(schema: dict, seed: int) -> None:

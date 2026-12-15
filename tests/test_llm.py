@@ -26,7 +26,6 @@ from typing import Any
 import httpx
 import pytest
 
-RED = pytest.mark.xfail(strict=True, reason="S1 red test")
 API_KEY = "sk-test-DO-NOT-LOG-123"
 TRIAL_ID = "trial-LEAK-7f3a9c"
 TS_START, TS_DEAL = "2026-12-14T09:41:07.123Z", "2026-12-14T09:41:08.456Z"
@@ -177,7 +176,6 @@ ANTHROPIC = [
 ]
 
 
-@RED
 async def test_anthropic_preserves_thinking_verbatim_across_tool_turns(tmp_path: Path) -> None:
     sent, reqs, port = await _drive("anthropic/claude-opus-5-5", ANTHROPIC, tmp_path,
                                     thinking_budget=2048)
@@ -198,7 +196,6 @@ async def test_anthropic_preserves_thinking_verbatim_across_tool_turns(tmp_path:
     _assert_calls_log(tmp_path, sent, ANTHROPIC)
 
 
-@RED
 async def test_anthropic_cache_control_and_never_forced_tool_choice(tmp_path: Path) -> None:
     sent, _, _ = await _drive("anthropic/claude-opus-5-5", ANTHROPIC, tmp_path,
                               thinking_budget=2048)
@@ -229,7 +226,6 @@ def _openai(rid: str, n: int, amount: int) -> dict:
 OPENAI = [_openai("resp_01", 1, 999), _openai("resp_02", 2, 65)]
 
 
-@RED
 async def test_openai_responses_stateless_with_verbatim_output_replay(tmp_path: Path) -> None:
     sent, reqs, port = await _drive("openai/gpt-5", OPENAI, tmp_path)
     assert len(sent) == 2
@@ -253,7 +249,6 @@ async def test_openai_responses_stateless_with_verbatim_output_replay(tmp_path: 
     _assert_calls_log(tmp_path, sent, OPENAI)
 
 
-@RED
 async def test_litellm_fallback_params_and_retry_after_outside_deadline(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -304,7 +299,6 @@ async def test_litellm_fallback_params_and_retry_after_outside_deadline(
     assert (tmp_path / "seats" / "seat_0" / "calls.jsonl").read_text().strip()
 
 
-@RED
 def test_render_prompt_is_prefix_cache_stable() -> None:
     from loop.core import ActionSpec, ObsBatch
     from loop.llm import render_prompt

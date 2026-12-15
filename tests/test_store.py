@@ -25,7 +25,6 @@ from typing import Any
 
 import pytest
 
-RED = pytest.mark.xfail(strict=True, reason="S1 red test")
 FIXTURE = Path(__file__).parent / "fixtures" / "sealed_bid.events.jsonl"
 
 
@@ -38,7 +37,6 @@ def _fixture_events() -> list[Any]:
 # ------------------------------------------------------------------ events.jsonl
 
 
-@RED
 def test_event_writer_reproduces_golden_bytes_exactly(tmp_path: Path) -> None:
     from loop.store import EventWriter
 
@@ -49,7 +47,6 @@ def test_event_writer_reproduces_golden_bytes_exactly(tmp_path: Path) -> None:
     assert path.read_bytes() == FIXTURE.read_bytes()
 
 
-@RED
 def test_event_writer_flushes_each_line_before_close(tmp_path: Path) -> None:
     from loop.store import EventWriter, read_events
 
@@ -64,7 +61,6 @@ def test_event_writer_flushes_each_line_before_close(tmp_path: Path) -> None:
         w.close()
 
 
-@RED
 def test_event_writer_is_append_only_across_reopen(tmp_path: Path) -> None:
     from loop.store import EventWriter, read_events
 
@@ -81,7 +77,6 @@ def test_event_writer_is_append_only_across_reopen(tmp_path: Path) -> None:
     assert read_events(path) == events
 
 
-@RED
 @pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
 def test_event_writer_rejects_non_finite_floats_without_partial_write(
     tmp_path: Path, bad: float
@@ -101,7 +96,6 @@ def test_event_writer_rejects_non_finite_floats_without_partial_write(
     assert read_events(path) == [good]
 
 
-@RED
 def test_read_events_roundtrips_vis_tuples_and_types(tmp_path: Path) -> None:
     from loop.store import EventWriter, read_events
 
@@ -114,7 +108,6 @@ def test_read_events_roundtrips_vis_tuples_and_types(tmp_path: Path) -> None:
     assert back[2].vis == ("seat_0",) and back[1].vis == "kernel"
 
 
-@RED
 def test_read_events_drops_torn_tail_but_rejects_corrupt_middle(tmp_path: Path) -> None:
     from loop.store import read_events
 
@@ -131,7 +124,6 @@ def test_read_events_drops_torn_tail_but_rejects_corrupt_middle(tmp_path: Path) 
 # ------------------------------------------------------------------- result.json
 
 
-@RED
 def test_write_result_seals_via_os_replace_last(tmp_path: Path, monkeypatch) -> None:
     from loop.core import Outcome
     from loop.store import read_result, write_result
@@ -163,7 +155,6 @@ def test_write_result_seals_via_os_replace_last(tmp_path: Path, monkeypatch) -> 
     assert sorted(p.name for p in trial_dir.iterdir()) == ["result.json"], "temp left behind"
 
 
-@RED
 def test_write_result_interrupted_at_replace_leaves_no_result(tmp_path: Path, monkeypatch) -> None:
     from loop.core import Outcome
     from loop.store import read_result, write_result
@@ -178,7 +169,6 @@ def test_write_result_interrupted_at_replace_leaves_no_result(tmp_path: Path, mo
     assert read_result(tmp_path) is None
 
 
-@RED
 def test_write_result_rejects_nan_metrics_and_writes_nothing(tmp_path: Path) -> None:
     from loop.core import Outcome
     from loop.store import write_result
@@ -188,7 +178,6 @@ def test_write_result_rejects_nan_metrics_and_writes_nothing(tmp_path: Path) -> 
     assert not (tmp_path / "result.json").exists()
 
 
-@RED
 def test_kill_9_before_seal_leaves_events_but_zero_result_json(tmp_path: Path) -> None:
     trial_dir = tmp_path / "trial-0"
     script = textwrap.dedent(
@@ -222,7 +211,6 @@ def test_kill_9_before_seal_leaves_events_but_zero_result_json(tmp_path: Path) -
 # ------------------------------------------------------------------- infra retry
 
 
-@RED
 async def test_run_with_retry_logs_wipes_and_reruns_cleanly(tmp_path: Path) -> None:
     from loop.core import Outcome
     from loop.store import run_with_retry
@@ -250,7 +238,6 @@ async def test_run_with_retry_logs_wipes_and_reruns_cleanly(tmp_path: Path) -> N
     assert (sibling / "keep.txt").read_text() == "sibling", "rmtree must not touch siblings"
 
 
-@RED
 async def test_run_with_retry_retries_infra_fault_outcomes(tmp_path: Path) -> None:
     from loop.core import Outcome
     from loop.store import run_with_retry
@@ -272,7 +259,6 @@ async def test_run_with_retry_retries_infra_fault_outcomes(tmp_path: Path) -> No
     assert [f"sandbox lost #{i}" in ln for i, ln in enumerate(lines, 1)] == [True] * 3
 
 
-@RED
 @pytest.mark.parametrize(
     ("status", "fault"),
     [("completed", None), ("error", "agent"), ("error", "env"), ("void", "timeout")],
