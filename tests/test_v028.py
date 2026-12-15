@@ -449,3 +449,115 @@ def test_help_text_is_positive_and_never_truncated_at_80_columns(tmp_path: Path)
     flat = " ".join(text.replace("│", " ").split())
     assert "Allow unsandboxed local exec: seats." in flat
     assert "loop kit --llms" in flat and "contract.toml param (not with --from)" in flat
+
+
+# ------------------------------------------------------------------ v0.2.8 audit regressions
+
+
+async def test_live_stop_at_action_zero_always_pauses_before_any_seat_acts() -> None:
+    # Regression: the boundary used to be checked in wait(), which starts *after* the barrier
+    # lifts, so a fast seat could act first and `--stop-at action=0` was silently skipped.
+    Pit = _pit()
+    seats = tuple(f"seat_{i}" for i in range(4))
+    for seed in range(12):
+        log: list[Event] = []
+        out = await run_trial(Pit(), _trial({}, seed, seats), dict.fromkeys(seats, random_seat),
+                              log.append, stop_at=("action", 0))
+        assert (out.status, out.metrics) == ("paused", {"action": 0}), (seed, out)
+        assert not [e for e in log if e.kind in ("shout", "cancel", "trade")], seed
+
+
+async def test_live_outcome_landing_as_the_clock_expires_is_kept_not_overwritten() -> None:
+    # Regression: if on_action's Outcome and the duration_s timer landed in the same loop
+    # iteration, the waiter was cancelled anyway and on_timeout replaced the real Outcome.
+    import random
+
+    from loop.core import EnvContext
+
+    class Bell(Floor):
+        duration_s = 0.01
+
+        def on_action(self, state: Any, seat_id: str, action: Any, rng: Any, emit: Any) -> Any:
+            return Outcome("completed", None, {"rang": 1})
+
+    env, timeouts = Bell(), []
+    env.on_timeout = lambda *a: timeouts.append(a) or Outcome("completed", None, {"late": 1})
+    ctx = EnvContext(_trial(), lambda *a, **k: None, lambda s, k: random.Random(0))
+    await env.start(ctx)
+    waiter = asyncio.ensure_future(env.wait(ctx))
+    await asyncio.sleep(0)  # the waiter now awaits the floor
+    asyncio.get_running_loop().call_soon(env._accept, "a", Tap())
+    time.sleep(0.05)  # the clock is overdue: its callback runs right after the action lands
+    out = await waiter
+    assert out.metrics == {"rang": 1} and not timeouts, out
+    assert not env.awaiting("a") and not env.awaiting("b")
+
+
+def test_pit_conserves_nine_cards_per_commodity_through_random_play() -> None:
+    import random
+    env, state = _table({})
+    env.seat_ids = tuple(f"seat_{i}" for i in range(4))
+    for seed in range(20):
+        rng, emit = random.Random(seed), _Emit()
+        hands = {s: dict.fromkeys(("wheat", "corn", "oats", "barley"), 0) for s in env.seat_ids}
+        deck = [c for c in hands["seat_0"] for _ in range(9)]
+        rng.shuffle(deck)
+        for i, card in enumerate(deck):
+            hands[f"seat_{i // 9}"][card] += 1
+        state = env.State(hands=hands)
+        for _ in range(200):
+            seat, n = rng.choice(env.seat_ids), rng.randint(1, 4)
+            _act(env, state, seat, "bid", emit, count=n, commodity=rng.choice(list(hands[seat])))
+            for c in hands["seat_0"]:
+                assert sum(h[c] for h in state.hands.values()) == 9, (seed, c)
+            assert all(sum(h.values()) == 9 and min(h.values()) >= 0
+                       for h in state.hands.values())
+        public = [e for e in emit.log if e[2] == "public"]
+        assert all(set(d) <= {"seat", "count", "seats"} for _, d, _ in public), public[:3]
+
+
+def test_llms_txt_rl_snippet_runs_verbatim_against_a_stub_vllm(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import types
+
+    import httpx
+
+    import loop.rl
+    block = next(b for b in re.findall(r"```python\n(.*?)```", (ROOT / "llms.txt").read_text(),
+                                       re.S) if "make_rl_seat" in b)
+    calls: list[str] = []
+    moves = [f"bid {json.dumps({'count': 1, 'commodity': c})}"
+             for c in ("wheat", "corn", "oats", "barley")]
+
+    def vllm(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        body = json.loads(request.content)
+        text = moves[len(calls) % 4]
+        ids = [ord(ch) for ch in text]
+        return httpx.Response(200, json={"model": body["model"], "choices": [{
+            "text": text, "token_ids": ids, "prompt_token_ids": body["prompt"],
+            "logprobs": {"token_logprobs": [-0.5] * len(ids)}}]})
+
+    class Tok:
+        def encode(self, text: str) -> list[int]:
+            return [ord(ch) for ch in text]
+
+    fake = types.ModuleType("transformers")
+    fake.AutoTokenizer = types.SimpleNamespace(from_pretrained=lambda name: Tok())
+    monkeypatch.setitem(sys.modules, "transformers", fake)
+    real = loop.rl.make_rl_seat
+    monkeypatch.setattr(loop.rl, "make_rl_seat", lambda *a, **kw: real(
+        *a, transport=httpx.MockTransport(vllm), **kw))
+    (tmp_path / "examples").mkdir()
+    (tmp_path / "examples" / "pit.py").write_text(PIT_PATH.read_text())
+    monkeypatch.chdir(tmp_path)
+    scope: dict[str, Any] = {}
+    exec(compile(block, "llms.txt", "exec"), scope)
+    rows = scope["rows"]
+    assert calls and all(u == "http://localhost:8000/v1/completions" for u in calls)
+    assert len(rows) == 8 and all(r["status"] == "completed" for r in rows), rows[0]
+    for row in rows:
+        assert row["terminal_reward"] == float(row["metrics"]["best_suit_seat_0"])
+        assert list(row["seats"]) == ["seat_0"] and row["turns"]
+        assert {"prompt_ids", "completion_ids", "logprobs", "action_ids"} <= set(row["turns"][0])
+        assert any(t["action_ids"] for t in row["turns"])

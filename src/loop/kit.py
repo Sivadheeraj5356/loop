@@ -4,6 +4,7 @@ models + four plain helpers; docstrings (summary, "Visibility: ...", example) fe
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import copy
 import functools
 import inspect
@@ -409,8 +410,7 @@ class _ContractKit:
                 vars(old).update(vars(type(old).from_state(snapshot, *deps)))
         if not getattr(type(self), "free_text", False) and any(
                 getattr(h, "free_text", False) for h in vars(self).values()):
-            raise RuntimeError(f"{type(self).__name__} uses a free-text helper: declare"
-                               " `free_text = True` on the contract class")
+            raise RuntimeError(f"{type(self).__name__}: a free-text helper needs free_text = True")
         self.opening(self.state, ctx.emit)
 
     def _parse(self, seat_id: str, name: str, payload: dict[str, Any]) -> BaseModel | ActionAck:
@@ -538,9 +538,9 @@ class LiveContract(_ContractKit):
     async def start(self, ctx: EnvContext) -> None:
         self._ctx, self._done = ctx, asyncio.get_running_loop().create_future()
         self._begin(ctx)
+        self._settle(None)  # before any seat may act: `--stop-at action=0`, resumed at the cap
 
-    def _settle(self, outcome: Outcome | None) -> None:
-        """Close the floor on an outcome, the `action` boundary or `max_actions`."""
+    def _settle(self, outcome: Outcome | None) -> None:  # close on an Outcome, pause or the cap
         ctx, n = self._ctx, self.state.tick
         if outcome is None and ctx.boundary("action", n):
             outcome = Outcome("paused", None, {"action": n}, f"paused after action {n}")
@@ -556,12 +556,12 @@ class LiveContract(_ContractKit):
         self._settle(outcome)
 
     async def wait(self, ctx: EnvContext) -> Outcome:
-        self._settle(None)  # `--stop-at action=0`, or resumed at `max_actions`
-        try:
-            async with asyncio.timeout(self.duration_s):  # on expiry `_done` is cancelled
-                return await self._done
-        except TimeoutError:
-            return self.on_timeout(self.state, ctx.rng("timeout", self.state.tick), ctx.emit)
+        with contextlib.suppress(TimeoutError):  # shielded: an Outcome landing as the clock
+            async with asyncio.timeout(self.duration_s):  # expires is kept, never overwritten
+                return await asyncio.shield(self._done)
+        if not self._done.done():  # the clock ran out first: on_timeout, and the floor closes
+            self._settle(self.on_timeout(self.state, ctx.rng("timeout", self.state.tick), ctx.emit))
+        return self._done.result()
 
 
 def kit_catalog() -> list[dict[str, Any]]:

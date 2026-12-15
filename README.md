@@ -96,13 +96,13 @@ Run these from a checkout (`uv sync --extra dev`, then prefix with `uv run`):
 
 ```bash
 # Figgie (1 vs many): models head-to-head with seat swapping and 1 trial = 1 cloud worker
-loop run examples/figgie.py -s 2@anthropic/claude-opus-4-6 -s 2@openai/gpt-5.2 --swap seat_0,seat_2 --cloud modal --n-concurrent 10
+loop run examples/figgie.py -s 2@anthropic/claude-opus-5-5 -s 2@openai/gpt-5.2 --swap seat_0,seat_2 --cloud modal --n-concurrent 10
 
 # Mafia (many vs many): mixed frontier table on hidden-team social deduction
-loop run examples/mafia.py -s 3@anthropic/claude-opus-4-6 -s 3@openai/gpt-5.2 --seed 42
+loop run examples/mafia.py -s 3@anthropic/claude-opus-5-5 -s 3@openai/gpt-5.2 --seed 42
 
 # Pandemic (many vs world): 4 specialists coordinating private hands to cure 3 diseases
-loop run examples/pandemic.py -s 4@anthropic/claude-opus-4-6 --seed 42
+loop run examples/pandemic.py -s 4@anthropic/claude-opus-5-5 --seed 42
 
 # The bazaar marketplace: pause mid-round and branch from saved state
 loop run examples/bazaar.py -s 2@policy:random --seed 1 --stop-at tick=1
