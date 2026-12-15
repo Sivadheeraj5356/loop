@@ -338,37 +338,50 @@ async def test_run_with_retry_never_retries_non_infra(
     assert not (tmp_path / "job.log").exists() or (tmp_path / "job.log").read_text() == ""
 
 
+class OneMove:
+    def __init__(self) -> None:
+        import asyncio
+
+        self.moved = asyncio.Event()
+
+    def seats(self, params: dict) -> tuple:
+        from loop.core import SeatSpec
+
+        return (SeatSpec("seat_0", "player"),)
+
+    async def start(self, ctx: Any) -> None:
+        ctx.emit("deal", {"n": 1})
+
+    def action_specs(self, seat_id: str) -> tuple:
+        from loop.core import ActionSpec
+
+        schema = {"type": "object", "properties": {}, "additionalProperties": False}
+        return (ActionSpec("go", "Move.", schema),)
+
+    def awaiting(self, seat_id: str) -> bool:
+        return not self.moved.is_set()
+
+    async def act(self, seat_id: str, action_id: str, name: str, payload: dict) -> Any:
+        from loop.core import ActionAck
+
+        self.moved.set()
+        return ActionAck("accepted")
+
+    async def wait(self, ctx: Any) -> Any:
+        from loop.core import Outcome
+
+        await self.moved.wait()
+        return Outcome("completed")
+
+    async def close(self, ctx: Any) -> None:
+        return None
+
+
 async def test_infra_error_in_a_seat_is_retried_from_a_wiped_trial_dir(tmp_path: Path) -> None:
     """End to end: seat raises InfraError -> run_trial says error/infra -> the trial is rerun."""
-    import asyncio
 
-    from loop.core import ActionAck, ActionSpec, InfraError, Outcome, SeatSpec, Trial, run_trial
+    from loop.core import InfraError, Trial, run_trial
     from loop.store import EventWriter, read_events, run_with_retry
-
-    class OneMove:
-        def __init__(self) -> None:
-            self.moved = asyncio.Event()
-
-        def seats(self, params: dict) -> tuple:
-            return (SeatSpec("seat_0", "player"),)
-
-        async def start(self, ctx: Any) -> None:
-            ctx.emit("deal", {"n": 1})
-
-        def action_specs(self, seat_id: str) -> tuple:
-            schema = {"type": "object", "properties": {}, "additionalProperties": False}
-            return () if self.moved.is_set() else (ActionSpec("go", "Move.", schema),)
-
-        async def act(self, seat_id: str, action_id: str, name: str, payload: dict) -> Any:
-            self.moved.set()
-            return ActionAck("accepted")
-
-        async def wait(self, ctx: Any) -> Any:
-            await self.moved.wait()
-            return Outcome("completed")
-
-        async def close(self, ctx: Any) -> None:
-            return None
 
     attempts: list[int] = []
 

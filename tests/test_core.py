@@ -79,7 +79,8 @@ def _trial(*, n_seats: int = 2, seed: int = 42, branch: str = "") -> Any:
 
 class CounterEnv:
     """Toy contract: each seat owes `turns` decisions; an accepted `add` bumps `total` and
-    emits a public consequence; `n == 4` is an env-side reject. `paused` seats owe nothing."""
+    emits a public consequence; `n == 4` is an env-side reject. `paused` seats owe nothing
+    (`awaiting` is False) yet keep their frozen `action_specs` catalog."""
 
     def __init__(self, *, n_seats: int = 2, turns: int = 1, on_no_action: str = "void",
                  start_delay: float = 0.0, wait_forever: bool = False,
@@ -109,14 +110,12 @@ class CounterEnv:
     def action_specs(self, seat_id: str) -> tuple:
         from loop.core import ActionSpec
 
-        self.spec_calls += 1
         if self.fail_in == "action_specs":
             raise RuntimeError(f"env action_specs boom {self.secret}")
-        if seat_id in self.paused or self.acted.get(seat_id, 0) >= self.turns:
-            return ()
         return (ActionSpec("add", "Add n to the shared counter.", ADD_SCHEMA),)
 
     def awaiting(self, seat_id: str) -> bool:
+        self.spec_calls += 1
         if self.fail_in == "awaiting":
             raise RuntimeError(f"env awaiting boom {self.secret}")
         return seat_id not in self.paused and self.acted.get(seat_id, 0) < self.turns
@@ -988,7 +987,6 @@ def test_random_payload_generates_schema_valid_payloads(schema: dict, seed: int)
 
 # ------------------------------------------------------- S1 sign-off P0 regressions
 
-P0_1 = pytest.mark.xfail(strict=True, reason="P0-1: Environment.awaiting / frozen action_specs")
 P0_2 = pytest.mark.xfail(strict=True, reason="P0-2: Pydantic v2 JSON Schema support")
 P0_3 = pytest.mark.xfail(strict=True, reason="P0-3: emit() snapshots Event.data per seat")
 P0_4 = pytest.mark.xfail(strict=True, reason="P0-4: contract crashes are fault='env'")
@@ -1035,7 +1033,6 @@ class TurnEnv:
         return None
 
 
-@P0_1
 async def test_sequential_game_has_a_frozen_catalog_but_no_token_until_its_turn() -> None:
     from loop.core import MediatedPort, run_trial
 
@@ -1066,13 +1063,12 @@ async def test_sequential_game_has_a_frozen_catalog_but_no_token_until_its_turn(
     assert out.status == "completed" and played.moves == ["seat_0", "seat_1"]
 
 
-@P0_1
 async def test_seat_with_a_catalog_that_is_never_awaited_is_not_absent() -> None:
     from loop.core import run_trial
 
     env = CounterEnv(idle_sec=0.2)
     env.paused.add("seat_1")  # seat_1 keeps its tools yet never owes a decision
-    env.action_specs = lambda seat_id: TurnEnv().action_specs(seat_id)  # frozen catalog
+    assert env.action_specs("seat_1")
     out = await run_trial(env, _trial(), {"seat_0": _act_once, "seat_1": _do_nothing})
     assert (out.status, out.fault) == ("completed", None)
 

@@ -170,11 +170,13 @@ class ActionPort(Protocol):
 
 
 class Environment(Protocol):
-    """A contract. `action_specs` is empty while a seat owes no decision."""
+    """A contract. `action_specs` is a seat's frozen tool catalog for the whole trial;
+    `awaiting` says whether that seat owes a decision right now."""
 
     def seats(self, params: dict[str, Any]) -> tuple[SeatSpec, ...]: ...
     async def start(self, ctx: EnvContext) -> None: ...
     def action_specs(self, seat_id: str) -> tuple[ActionSpec, ...]: ...
+    def awaiting(self, seat_id: str) -> bool: ...
     async def act(self, seat_id: str, action_id: str, name: str,
                   payload: dict[str, Any]) -> ActionAck: ...
     async def wait(self, ctx: EnvContext) -> Outcome: ...
@@ -370,7 +372,7 @@ class MediatedPort:
     def token(self, seat_id: str) -> str | None:
         """The seat's action token if it owes a decision now, opening a new one if needed."""
         owed = (self._deadline is not None and not self.ended
-                and bool(self.env.action_specs(seat_id)))
+                and self.env.awaiting(seat_id) and bool(self.env.action_specs(seat_id)))
         if owed and seat_id not in self._open:
             self._turn[seat_id] += 1
         (self._open.add if owed else self._open.discard)(seat_id)

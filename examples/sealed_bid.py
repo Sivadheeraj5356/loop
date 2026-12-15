@@ -45,7 +45,10 @@ class SealedBidEnv:
             ctx.emit("private.valuation", deal, vis=(seat_id,), seat=seat_id)
 
     def action_specs(self, seat_id: str) -> tuple[ActionSpec, ...]:
-        return () if seat_id in self.bids else (BID,)  # one decision per seat
+        return (BID,)  # the catalog is frozen; `awaiting` says who still owes a bid
+
+    def awaiting(self, seat_id: str) -> bool:
+        return seat_id not in self.bids  # one decision per seat
 
     async def act(self, seat_id: str, action_id: str, name: str, payload: dict) -> ActionAck:
         self.bids[seat_id] = payload["amount"]

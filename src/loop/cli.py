@@ -33,7 +33,7 @@ from loop.store import (
 
 RUNS = Path("runs")
 LIMITS = {"trial_timeout_sec": float, "connect_timeout_sec": float, "max_turns": int}
-ENV_METHODS = ("seats", "start", "action_specs", "act", "wait", "close")
+ENV_METHODS = ("seats", "start", "action_specs", "awaiting", "act", "wait", "close")
 
 app = typer.Typer(add_completion=False, no_args_is_help=True,
                   help="Run and inspect multi-agent economic contracts.")

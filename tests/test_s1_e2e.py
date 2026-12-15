@@ -375,7 +375,6 @@ def test_contract_using_future_annotations_and_dataclass_loads_and_runs(tmp_path
     assert kernel["trials"][0]["result"]["metrics"] == {"moves": 1}
 
 
-@pytest.mark.xfail(strict=True, reason="P0-1: Environment.awaiting is part of the contract")
 def test_contract_without_awaiting_is_not_an_environment(tmp_path: Path) -> None:
     contract = tmp_path / "no_awaiting.py"
     contract.write_text(EXAMPLE.read_text().replace("def awaiting(", "def owes("))
@@ -384,7 +383,6 @@ def test_contract_without_awaiting_is_not_an_environment(tmp_path: Path) -> None
     assert not (tmp_path / "runs").exists()
 
 
-@pytest.mark.xfail(strict=True, reason="P0-1: sealed_bid keeps a frozen catalog")
 async def test_sealed_bid_catalog_is_frozen_and_awaiting_tracks_the_bid() -> None:
     env = _load_env()
     catalog = env.action_specs("seat_0")
