@@ -47,8 +47,6 @@ from loop.store import (
     run_with_retry,
 )
 
-pytestmark = pytest.mark.xfail(strict=True, reason="S5 red")
-
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "upstream_sim.py"
 
 FORBIDDEN_KEYS = [
@@ -577,3 +575,77 @@ async def test_missing_python_bin_seals_infra_error(tmp_path: Path) -> None:
     assert outcome.status == "error" and outcome.fault == "infra"
     assert read_result(trial_dir) == outcome
     assert read_events(trial_dir / EVENTS_FILE)[-1].kind == "trial.end"
+
+
+async def test_async_entry_and_dotted_module_with_cwd(tmp_path: Path) -> None:
+    from loop.adapter import run_adapted_trial
+
+    repo = tmp_path / "upstream_repo"
+    (repo / "simpkg").mkdir(parents=True)
+    (repo / "simpkg" / "__init__.py").write_text("", encoding="utf-8")
+    (repo / "simpkg" / "runner.py").write_text(
+        "import asyncio\n"
+        "async def play(host, params, seed):\n"
+        "    await asyncio.sleep(0.01)\n"
+        "    host.event('async.step', {'seed': seed, 'n': params['n']}, vis='public')\n"
+        "    host.outcome('completed', {'ok': True})\n",
+        encoding="utf-8",
+    )
+    trial_dir = tmp_path / "job-async" / "trial-000"
+    outcome = await run_adapted_trial(
+        "simpkg.runner:play", trial_dir, params={"n": 3}, seed=11, cwd=repo,
+    )
+    assert outcome == Outcome("completed", None, {"ok": True}, "")
+    assert any(e.kind == "async.step" and e.data == {"seed": 11, "n": 3}
+               for e in read_events(trial_dir / EVENTS_FILE))
+
+
+async def test_complete_fn_nan_response_never_corrupts_calls_or_events(tmp_path: Path) -> None:
+    from loop.adapter import run_adapted_trial
+
+    async def bad_complete(_seat: str, _req: dict[str, Any]) -> dict[str, Any]:
+        return {"score": float("nan")}
+
+    trial_dir = tmp_path / "job-nanresp" / "trial-000"
+    outcome = await run_adapted_trial(
+        FIXTURE, trial_dir, bad_complete, params={"mode": "complete_error_recover"},
+    )
+    assert outcome == Outcome("completed", None, {"recovered": True}, "")
+    assert not (trial_dir / "seats").exists()
+    assert b"NaN" not in (trial_dir / EVENTS_FILE).read_bytes()
+
+
+async def test_adapted_trial_inspectable_via_cli_lenses(tmp_path: Path) -> None:
+    from typer.testing import CliRunner
+
+    from loop.adapter import run_adapted_trial
+    from loop.cli import app
+
+    async def complete_fn(seat: str, _req: dict[str, Any]) -> dict[str, Any]:
+        if seat == "$aux:judge":
+            return {"winner": "seat_0", "score": 10, "secret": "AUX_ONLY_SECRET"}
+        return {"move": 5, "secret": f"CALL_{seat}"}
+
+    trial_dir = tmp_path / "job-cli" / "trial-000"
+    outcome = await run_adapted_trial(FIXTURE, trial_dir, complete_fn, params={"mode": "full"})
+    assert outcome.status == "completed"
+
+    runner = CliRunner()
+    pub = runner.invoke(app, ["inspect", str(trial_dir), "--lens", "public", "--json"])
+    assert pub.exit_code == 0
+    pub_data = json.loads(pub.stdout)["trials"][0]
+    assert pub_data["calls"] == {}
+    assert "AUX_ONLY_SECRET" not in pub.stdout
+    assert "CANARY_SEAT_0" not in pub.stdout
+
+    s0 = runner.invoke(app, ["inspect", str(trial_dir), "--lens", "seat:seat_0", "--json"])
+    assert s0.exit_code == 0
+    s0_data = json.loads(s0.stdout)["trials"][0]
+    assert list(s0_data["calls"]) == ["seat_0"]
+    assert "AUX_ONLY_SECRET" not in s0.stdout
+    assert "CANARY_SEAT_1" not in s0.stdout
+
+    kern = runner.invoke(app, ["inspect", str(trial_dir), "--lens", "kernel", "--json"])
+    assert kern.exit_code == 0
+    assert "AUX_ONLY_SECRET" in kern.stdout
+
