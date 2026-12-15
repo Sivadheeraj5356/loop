@@ -84,10 +84,12 @@ def test_version_names_package_and_interpreter(tmp_path: Path) -> None:
 
 
 def test_help_leads_to_quickstart_and_llms_reference(tmp_path: Path) -> None:
-    flat = " ".join(_loop(tmp_path, "--help").stdout.replace("│", " ").split())
+    ansi = re.compile(r"\x1b\[[0-9;]*m")
+    flat = " ".join(ansi.sub("", _loop(tmp_path, "--help").stdout).replace("│", " ").split())
     assert "loop init pit && loop run pit -s 4@policy:random" in flat
     assert "loop kit --llms" in flat
-    raw = " ".join(_loop(tmp_path, "inspect", "--help").stdout.replace("│", " ").split())
+    raw_out = ansi.sub("", _loop(tmp_path, "inspect", "--help").stdout)
+    raw = " ".join(raw_out.replace("│", " ").split())
     assert "--raw" in raw and "JSONL" not in raw.split("--raw", 1)[1][:40].replace("not ", "")
 
 
