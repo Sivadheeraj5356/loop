@@ -1,8 +1,5 @@
-"""Authoring kit: `TickKit` (tick-scheduled contracts over Pydantic models) + four plain helpers.
-
-The helpers are ordinary classes: a contract imports and calls only the ones it wants. Their
-docstrings (summary ending in "Visibility: ...", then an example) feed `kit_catalog()`.
-"""
+"""Authoring kit: `TickKit` (tick-scheduled contracts over Pydantic models) + four plain helpers
+a contract calls as it likes; docstrings (summary, "Visibility: ...", example) feed kit_catalog."""
 
 from __future__ import annotations
 
@@ -440,8 +437,7 @@ class TickKit:
             action = self._tools[name][1].model_validate(payload)
         except ValidationError as exc:
             return ActionAck("rejected", "schema_invalid", str(exc))
-        reason = self.legal(self.state, seat_id, action)
-        if reason:
+        if reason := self.legal(self.state, seat_id, action):
             return ActionAck("rejected", "illegal_action", reason)
         self._acted[seat_id] = action
         if set(self._due) <= set(self._acted):
@@ -471,9 +467,6 @@ class TickKit:
         """Nothing to release."""
 
 
-_TICK_HOOKS = ("seats", "setup", "opening", "active", "legal", "step")
-
-
 def kit_catalog() -> list[dict[str, Any]]:
     """What `loop kit [--json]` prints, read off each class: options, methods, docstring."""
     catalog = []
@@ -489,7 +482,7 @@ def kit_catalog() -> list[dict[str, Any]]:
             options = {k: getattr(v := getattr(cls, k), "__name__", repr(v))
                        for k in ("schedule", "actions", "State", "free_text")}
             actions = {"seats": "(self, params: dict[str, Any]) -> tuple[SeatSpec, ...]",
-                       **{k: actions[k] for k in _TICK_HOOKS if k in actions}}
+                       **{k: actions[k] for k in ("setup", "opening", "active", "legal", "step")}}
         catalog.append({
             "name": cls.__name__, "summary": summary, "options": options, "actions": actions,
             "visibility": visibility, "snippet": f"{inspect.cleandoc(snippet)}\n"})
