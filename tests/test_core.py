@@ -971,8 +971,6 @@ def test_random_payload_generates_schema_valid_payloads(schema: dict, seed: int)
 
 # ------------------------------------------------------- S1 sign-off P0 regressions
 
-P0_3 = pytest.mark.xfail(strict=True, reason="P0-3: emit() snapshots Event.data per seat")
-P0_4 = pytest.mark.xfail(strict=True, reason="P0-4: contract crashes are fault='env'")
 
 
 class TurnEnv:
@@ -1248,7 +1246,6 @@ def test_actionspec_requires_only_a_json_serializable_schema_object() -> None:
 # --------------------------------------------------------- P0-3: emit() snapshots
 
 
-@P0_3
 async def test_contract_mutating_data_after_emit_cannot_rewrite_the_log_or_views() -> None:
     env, ctx, port = await _ported()
     data = {"book": {"bids": [1]}}
@@ -1266,7 +1263,6 @@ async def test_contract_mutating_data_after_emit_cannot_rewrite_the_log_or_views
     assert len(port.events) == n and (await port.observe("seat_0", 0)).cursor == seen
 
 
-@P0_3
 async def test_seat_mutating_observed_event_data_cannot_reach_the_log_or_other_seats() -> None:
     from loop.core import seat_port
 
@@ -1297,7 +1293,6 @@ async def _act_swallowing_errors(seat_id: str, port: Any, rng: Any) -> None:
     await asyncio.Event().wait()
 
 
-@P0_4
 @pytest.mark.parametrize("fail_in", ["act", "action_specs", "awaiting"])
 @pytest.mark.parametrize("runner", [_act_once, _act_swallowing_errors])
 async def test_contract_crash_mid_trial_is_an_env_fault(fail_in: str, runner: Any) -> None:
@@ -1331,7 +1326,6 @@ async def test_infra_error_inside_the_contract_stays_an_infra_fault() -> None:
     assert (out.status, out.fault) == ("error", "infra") and "ledger" in out.reason
 
 
-@P0_4
 @pytest.mark.parametrize("with_sink", [False, True])
 async def test_non_json_outcome_metrics_are_an_env_fault_not_infra(with_sink: bool) -> None:
     from loop.core import run_trial

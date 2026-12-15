@@ -7,6 +7,7 @@ scoped to its own redacted view, and funnels every action through a single-write
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import functools
 import hashlib
@@ -15,7 +16,7 @@ import math
 import random
 import re
 import string
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol, get_args
@@ -35,6 +36,10 @@ OnNoAction = Literal["void", "env_managed"]
 
 class InfraError(Exception):
     """The harness failed, not the agent or the contract: the trial is retried."""
+
+
+class _EnvError(Exception):
+    """The contract crashed mid-trial; `MediatedPort.env_error` keeps the real exception."""
 
 
 def _require(value: Any, literal: Any, what: str) -> None:
@@ -361,15 +366,29 @@ class MediatedPort:
         self.connected: set[str] = set()
         self.changed = asyncio.Event()  # replaced on every wake-up, so waiters never poll
         self.ended = False
+        self.env_error: Exception | None = None  # set by the first contract crash
 
     def _wake(self) -> None:
         self.changed.set()
         self.changed = asyncio.Event()
 
+    @contextlib.contextmanager
+    def _contract(self) -> Iterator[None]:
+        """Blame a crash in the contract on the env, whichever task happened to call it."""
+        try:
+            yield
+        except InfraError:
+            raise
+        except Exception as exc:
+            self.env_error = self.env_error or exc
+            self._wake()
+            raise _EnvError() from exc
+
     def emit(self, kind: str, data: dict[str, Any], *, vis: Vis = "public",
              seat: str | None = None) -> Event:
+        raw = json.dumps(data, sort_keys=True, allow_nan=False)  # non-JSON data fails here
         ts = datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
-        event = Event(len(self.events), kind, data, vis, seat, ts)
+        event = Event(len(self.events), kind, json.loads(raw), vis, seat, ts)
         seats = () if vis == "kernel" else tuple(self._views) if vis == "public" else vis
         if not set(seats) <= set(self._views):
             raise ValueError(f"vis names seats outside this trial: {vis!r}")
@@ -378,7 +397,8 @@ class MediatedPort:
         self.events.append(event)
         for seat_id in dict.fromkeys(seats):
             view = self._views[seat_id]
-            view.append(dataclasses.replace(event, seq=len(view)))
+            # Every holder gets its own copy: nobody's later mutation reaches another's.
+            view.append(dataclasses.replace(event, seq=len(view), data=json.loads(raw)))
         self._wake()
         return event
 
@@ -394,8 +414,9 @@ class MediatedPort:
 
     def token(self, seat_id: str) -> str | None:
         """The seat's action token if it owes a decision now, opening a new one if needed."""
-        owed = (self._deadline is not None and not self.ended
-                and self.env.awaiting(seat_id) and bool(self.env.action_specs(seat_id)))
+        with self._contract():
+            owed = (self._deadline is not None and not self.ended
+                    and self.env.awaiting(seat_id) and bool(self.env.action_specs(seat_id)))
         if owed and seat_id not in self._open:
             self._turn[seat_id] += 1
         (self._open.add if owed else self._open.discard)(seat_id)
@@ -407,7 +428,8 @@ class MediatedPort:
                 if spec.on_no_action == "void" and self._turn[s] and not self._accepted[s]]
 
     def action_specs(self, seat_id: str) -> tuple[ActionSpec, ...]:
-        return tuple(self.env.action_specs(seat_id))
+        with self._contract():
+            return tuple(self.env.action_specs(seat_id))
 
     async def observe(self, seat_id: str, cursor: int, timeout_s: float = 0.0) -> ObsBatch:
         """Return at once if there is news past `cursor`, a decision owed or the trial ended;
@@ -447,7 +469,7 @@ class MediatedPort:
             token = self.token(seat_id) if seat_id in self._views else None
             if token is None or action_id != token:  # None: nothing is owed (or it ended)
                 return ActionAck("rejected", "stale_token")
-            spec = next((s for s in self.env.action_specs(seat_id) if s.name == name), None)
+            spec = next((s for s in self.action_specs(seat_id) if s.name == name), None)
             if spec is None:
                 return ActionAck("rejected", "unknown_action", name)
             error = schema_error(payload, spec.json_schema)
@@ -457,7 +479,8 @@ class MediatedPort:
             # The log and the contract each get their own copy: neither can alter the other's.
             self.emit("action", {"action_id": action_id, "name": name,
                                  "payload": json.loads(call)[1]}, vis=(seat_id,), seat=seat_id)
-            ack = await self.env.act(seat_id, action_id, name, json.loads(call)[1])
+            with self._contract():
+                ack = await self.env.act(seat_id, action_id, name, json.loads(call)[1])
             if ack.status == "accepted":
                 self._spent[seat_id, action_id] = (call, ack)
                 self._accepted[seat_id] += 1
@@ -520,8 +543,12 @@ async def run_trial(env: Environment, trial: Trial, runners: dict[str, SeatRunne
     except InfraError as exc:
         outcome = _error("infra", "harness", exc)
     except Exception as exc:
+        outcome = _error("env", "contract", port.env_error or exc)
+    try:
+        port.emit("trial.end", outcome.public())
+    except (TypeError, ValueError) as exc:  # the contract's metrics are not JSON
         outcome = _error("env", "contract", exc)
-    port.emit("trial.end", outcome.public())
+        port.emit("trial.end", outcome.public())
     return outcome
 
 
@@ -556,6 +583,8 @@ async def _referee(port: MediatedPort, tasks: dict[str, asyncio.Future],
             if waiter is None and all(s in port.connected or t.done() for s, t in tasks.items()):
                 deadline = port.begin(trial_timeout_sec)
                 waiter = asyncio.ensure_future(port.env.wait(port.ctx))
+            if port.env_error is not None:  # wherever it crashed, even outside a seat task
+                return _error("env", "contract", port.env_error)
             if waiter is not None and waiter.done():
                 return waiter.result()
             verdict = _seat_verdict(port, tasks)
