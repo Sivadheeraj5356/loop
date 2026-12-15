@@ -67,16 +67,17 @@ def render_prompt(seat_id: str, events: Iterable[Event], specs: Iterable[ActionS
     return "\n".join(lines)
 
 
-# ------------------------------------------------------------------- the routes
 # Each chat owns a provider-native history and exposes the same operations:
 #   offer(specs) grows the tool catalog; user(text) / result(call, text, is_error) append
 #   to the history; complete(timeout) sends it and returns (request, response, tool calls).
 
 
 class _Chat:
-    """What the routes share: one append-only tool catalog per seat, in first-seen order."""
+    """What the routes share: a model, an append-only history and an append-only tool catalog
+    (in first-seen order) per seat."""
 
-    def __init__(self) -> None:
+    def __init__(self, model: str, history: list[dict[str, Any]] | None = None) -> None:
+        self.model, self.history = model, history or []
         self.tools: list[dict[str, Any]] = []
         self._offered: set[str] = set()
 
@@ -89,6 +90,9 @@ class _Chat:
     def tool(self, spec: ActionSpec) -> dict[str, Any]:
         return {"type": "function", "name": spec.name, "description": spec.description,
                 "parameters": spec.json_schema}
+
+    def user(self, text: str) -> None:
+        self.history.append({"role": "user", "content": text})
 
 
 async def _post(client: httpx.AsyncClient, url: str, headers: dict[str, str],
@@ -103,11 +107,10 @@ class _AnthropicChat(_Chat):
 
     def __init__(self, model: str, client: httpx.AsyncClient, api_key: str | None,
                  thinking: dict[str, Any] | None, effort: str | None) -> None:
-        super().__init__()
-        self.model, self.client, self.thinking, self.effort = model, client, thinking, effort
+        super().__init__(model)
+        self.client, self.thinking, self.effort = client, thinking, effort
         self.headers = {"x-api-key": api_key or os.environ["ANTHROPIC_API_KEY"],
                         "anthropic-version": "2023-06-01"}
-        self.messages: list[dict[str, Any]] = []
 
     def tool(self, spec: ActionSpec) -> dict[str, Any]:
         return {"name": spec.name, "description": spec.description,
@@ -122,14 +125,14 @@ class _AnthropicChat(_Chat):
 
     def _user_block(self, block: dict[str, Any]) -> None:
         # Tool results and the text that follows them must share one (still unsent) user turn.
-        if self.messages and self.messages[-1]["role"] == "user":
-            self.messages[-1]["content"].append(block)
+        if self.history and self.history[-1]["role"] == "user":
+            self.history[-1]["content"].append(block)
         else:
-            self.messages.append({"role": "user", "content": [block]})
+            self.history.append({"role": "user", "content": [block]})
 
     async def complete(self, timeout: float) -> tuple:
         # Two cache breakpoints: the static tools+system prefix, and the end of the history.
-        last = copy.deepcopy(self.messages[-1])
+        last = copy.deepcopy(self.history[-1])
         last["content"][-1]["cache_control"] = EPHEMERAL
         budget = (self.thinking or {}).get("budget_tokens", 0)
         body: dict[str, Any] = {
@@ -137,7 +140,7 @@ class _AnthropicChat(_Chat):
             "max_tokens": MAX_TOKENS + budget,
             "system": [{"type": "text", "text": SYSTEM, "cache_control": EPHEMERAL}],
             "tools": list(self.tools),
-            "messages": [*self.messages[:-1], last],
+            "messages": [*self.history[:-1], last],
         }
         if self.thinking:  # tool_choice is never sent: forcing it is illegal with thinking
             body["thinking"] = self.thinking
@@ -147,7 +150,7 @@ class _AnthropicChat(_Chat):
                            body, timeout)
         if resp.get("stop_reason") == "refusal":
             raise RuntimeError(f"model refused: {resp.get('stop_details')}")
-        self.messages.append({"role": "assistant", "content": resp["content"]})
+        self.history.append({"role": "assistant", "content": resp["content"]})
         calls = [_Call(b["id"], b["name"], b["input"]) for b in resp["content"]
                  if b["type"] == "tool_use"]
         return body, resp, calls
@@ -158,16 +161,12 @@ class _OpenAIChat(_Chat):
 
     def __init__(self, model: str, client: httpx.AsyncClient, api_key: str | None,
                  effort: str | None) -> None:
-        super().__init__()
-        self.model, self.client, self.effort = model, client, effort
+        super().__init__(model)
+        self.client, self.effort = client, effort
         self.headers = {"authorization": f"Bearer {api_key or os.environ['OPENAI_API_KEY']}"}
-        self.input: list[dict[str, Any]] = []
-
-    def user(self, text: str) -> None:
-        self.input.append({"role": "user", "content": text})
 
     def result(self, call: _Call, text: str, is_error: bool) -> None:
-        self.input.append({"type": "function_call_output", "call_id": call.id,
+        self.history.append({"type": "function_call_output", "call_id": call.id,
                            "output": f"error: {text}" if is_error else text})
 
     async def complete(self, timeout: float) -> tuple:
@@ -176,7 +175,7 @@ class _OpenAIChat(_Chat):
             "instructions": SYSTEM,
             "tools": list(self.tools),
             "parallel_tool_calls": False,  # one action per decision
-            "input": list(self.input),
+            "input": list(self.history),
             "store": False,
             "include": ["reasoning.encrypted_content"],
         }
@@ -184,7 +183,7 @@ class _OpenAIChat(_Chat):
             body["reasoning"] = {"effort": self.effort}
         resp = await _post(self.client, "https://api.openai.com/v1/responses", self.headers,
                            body, timeout)
-        self.input.extend(resp["output"])
+        self.history.extend(resp["output"])
         calls = [_Call(item["call_id"], item["name"], _loads(item["arguments"]))
                  for item in resp["output"] if item["type"] == "function_call"]
         return body, resp, calls
@@ -195,40 +194,33 @@ class _LiteLLMChat(_Chat):
 
     def __init__(self, model: str, api_key: str | None, thinking: dict[str, Any] | None,
                  effort: str | None) -> None:
-        super().__init__()
-        self.model, self.api_key = model, api_key
+        super().__init__(model, [{"role": "system", "content": SYSTEM}])
+        self.api_key = api_key
         self.extra = {k: v for k, v in (("thinking", thinking), ("reasoning_effort", effort)) if v}
-        self.messages: list[dict[str, Any]] = [{"role": "system", "content": SYSTEM}]
 
     def tool(self, spec: ActionSpec) -> dict[str, Any]:
         return {"type": "function", "function": {
             "name": spec.name, "description": spec.description, "parameters": spec.json_schema}}
 
-    def user(self, text: str) -> None:
-        self.messages.append({"role": "user", "content": text})
-
     def result(self, call: _Call, text: str, is_error: bool) -> None:
-        self.messages.append({"role": "tool", "tool_call_id": call.id,
+        self.history.append({"role": "tool", "tool_call_id": call.id,
                               "content": f"error: {text}" if is_error else text})
 
     async def complete(self, timeout: float) -> tuple:
         import litellm  # heavy, and only this route needs it
 
         kwargs: dict[str, Any] = {
-            "model": self.model, "messages": list(self.messages), "tools": list(self.tools),
+            "model": self.model, "messages": list(self.history), "tools": list(self.tools),
             "timeout": timeout, "drop_params": False, "modify_params": False, "num_retries": 0,
             **self.extra,
         }
-        secret = {"api_key": self.api_key} if self.api_key else {}
+        secret = {"api_key": self.api_key} if self.api_key else {}  # never logged
         resp = await litellm.acompletion(**kwargs, **secret)
         message = resp.choices[0].message.model_dump()
-        self.messages.append(message)
+        self.history.append(message)
         calls = [_Call(c["id"], c["function"]["name"], _loads(c["function"]["arguments"]))
                  for c in message.get("tool_calls") or []]
         return kwargs, resp.model_dump(), calls
-
-
-# ----------------------------------------------------------- deadline + retries
 
 
 def _retry_delay(exc: Exception, attempt: int) -> float | None:
@@ -265,9 +257,6 @@ async def _send(chat: Any, deadline: float | None) -> tuple[tuple, float | None]
                                  f"{type(exc).__name__}: {exc}") from exc
         await asyncio.sleep(delay)
         deadline = None if deadline is None else deadline + delay
-
-
-# ------------------------------------------------------------------ the seat
 
 
 async def _decide(chat: Any, seat_id: str, port: ActionPort, token: str,
