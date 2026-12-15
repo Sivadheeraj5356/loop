@@ -21,6 +21,8 @@ from loop.core import Event, Outcome
 
 EVENTS_FILE = "events.jsonl"
 RESULT_FILE = "result.json"
+STATE_FILE = "state.json"
+_STATE_KEYS = ("contract", "params", "seed", "env_state")
 
 
 def _dumps(obj: Any) -> str:
@@ -101,6 +103,42 @@ def read_result(trial_dir: Path) -> Outcome | None:
         return None
     raw = json.loads(path.read_text(encoding="utf-8"))
     return Outcome(raw["status"], raw["fault"], raw["metrics"], raw["reason"])
+
+
+def write_state(trial_dir: Path, *, contract: str, params: dict[str, Any], seed: int,
+                env_state: dict[str, Any], boundary: dict[str, Any] | None = None) -> Path:
+    """Write a paused trial's `state.json` atomically (`allow_nan=False`)."""
+    if not isinstance(params, dict) or not isinstance(env_state, dict):
+        raise ValueError("params and env_state must be JSON objects")
+    payload: dict[str, Any] = {"contract": contract, "params": params, "seed": seed,
+                               "env_state": env_state}
+    if boundary is not None:
+        payload["boundary"] = boundary
+    path = Path(trial_dir) / STATE_FILE
+    write_json(path, payload)
+    return path
+
+
+def read_state(path: Path) -> dict[str, Any]:
+    """Load and validate `state.json` from a file path or a paused trial directory."""
+    p = Path(path)
+    target = p / STATE_FILE if p.is_dir() else p
+    if not target.is_file():
+        raise ValueError(f"state file not found: {target}")
+    try:
+        raw = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"invalid state file {target}: {exc}") from exc
+    if not isinstance(raw, dict):
+        raise ValueError(f"state file must contain a JSON object: {target}")
+    missing = [k for k in _STATE_KEYS if k not in raw]
+    if missing:
+        raise ValueError(f"state file missing keys {missing}: {target}")
+    if (not isinstance(raw["contract"], str) or not isinstance(raw["params"], dict)
+            or isinstance(raw["seed"], bool) or not isinstance(raw["seed"], int)
+            or not isinstance(raw["env_state"], dict)):
+        raise ValueError(f"state file has malformed fields: {target}")
+    return raw
 
 
 def log_line(job_dir: Path, text: str) -> None:
