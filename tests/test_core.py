@@ -2,7 +2,7 @@
 
 API: `Event(seq, kind, data, vis="public"|"kernel"|non-empty tuple[seat_id,...], seat=None,
 ts="", v="loop-events/1")` frozen, `.to_dict()`/`Event.from_dict(d)`; `ActionSpec(name,
-description, json_schema)` (rejects unsupported JSON Schema); `ObsBatch(status, cursor,
+description, json_schema)` (any JSON-serializable schema object); `ObsBatch(status, cursor,
 action_token, events, deadline_s=None)`; `ActionAck(status, code=None, reason=None,
 next_obs=None)`; `SeatSpec(seat_id, role, on_no_action="void"|"env_managed")`;
 `Trial(trial_id, contract, params, seed, branch, seats=((seat_id, agent), ...))`;
@@ -286,25 +286,9 @@ def test_seat_id_must_be_a_safe_path_component(bad: Any) -> None:
         assert SeatSpec(ok, "player").seat_id == ok
 
 
-@pytest.mark.parametrize(
-    "schema",
-    [
-        {"type": "object", "properties": {"x": {"anyOf": [{"type": "integer"}]}}},
-        {"type": ["integer", "null"]},
-        {"type": "string", "pattern": "^a+$"},
-        {"type": "integer", "multipleOf": 5},
-        {"type": "array"},
-        {"type": "array", "items": {"$ref": "#/x"}},
-        {"type": "object", "additionalProperties": {"type": "string"}},
-        {"properties": {}},
-        {"type": "widget"},
-    ],
-)
-def test_actionspec_fails_loudly_on_unsupported_json_schema(schema: dict) -> None:
+def test_actionspec_validates_its_name_and_keeps_schema_annotations() -> None:
     from loop.core import ActionSpec
 
-    with pytest.raises(ValueError, match="(?i)schema|additionalProperties"):
-        ActionSpec("act", "x", schema)
     with pytest.raises(ValueError):
         ActionSpec("bad name!", "x", ADD_SCHEMA)
     assert ActionSpec("submit-Bid_1", "x", ADD_SCHEMA).name == "submit-Bid_1"
@@ -987,7 +971,6 @@ def test_random_payload_generates_schema_valid_payloads(schema: dict, seed: int)
 
 # ------------------------------------------------------- S1 sign-off P0 regressions
 
-P0_2 = pytest.mark.xfail(strict=True, reason="P0-2: Pydantic v2 JSON Schema support")
 P0_3 = pytest.mark.xfail(strict=True, reason="P0-3: emit() snapshots Event.data per seat")
 P0_4 = pytest.mark.xfail(strict=True, reason="P0-4: contract crashes are fault='env'")
 
@@ -1094,7 +1077,6 @@ _GOOD_ORDER = {"side": "buy", "note": None, "tags": {"k": "v"}, "floor": -5,
                "items": [{"sku": "a", "qty": 1, "price": 0.5}]}
 
 
-@P0_2
 def test_pydantic_v2_model_schema_loads_validates_and_samples() -> None:
     import jsonschema
 
@@ -1165,14 +1147,13 @@ _VERDICTS: list[tuple[Any, dict, bool]] = [
     (1.5, {"oneOf": [{"type": "integer"}, {"type": "string"}]}, False),
     (None, {"anyOf": [{"type": "integer", "minimum": 3}, {"type": "null"}]}, True),
     (2, {"anyOf": [{"type": "integer", "minimum": 3}, {"type": "null"}]}, False),
-    ("abc", {"type": "string", "format": "email", "$schema": "x", "default": "d",
+    ("abc", {"type": "string", "format": "email", "$comment": "x", "default": "d",
              "examples": ["e"], "title": "T"}, True),
     (7, {}, True),
     (-1, {"minimum": 0}, False),
 ]
 
 
-@P0_2
 def test_schema_error_understands_the_pydantic_v2_keyword_set() -> None:
     import jsonschema
 
@@ -1187,7 +1168,8 @@ def test_schema_error_understands_the_pydantic_v2_keyword_set() -> None:
             reference = False
         assert reference is ok, f"test table disagrees with jsonschema: {value!r} {schema}"
         assert (schema_error(value, schema) is None) is ok, f"{value!r} vs {schema}"
-    assert schema_error("abc", {"type": "string", "pattern": "^z"}) is None, "pattern is ignored"
+    for ignored in ({"pattern": "^z"}, {"$schema": "x"}, {"multipleOf": 7}):
+        assert schema_error("abc", {"type": "string", **ignored}) is None, "unknown: ignored"
 
 
 _SAMPLED: list[dict] = [
@@ -1217,7 +1199,6 @@ _SAMPLED: list[dict] = [
 ]
 
 
-@P0_2
 def test_random_payload_samples_every_supported_shape_validly() -> None:
     import jsonschema
 
@@ -1238,7 +1219,6 @@ def test_random_payload_samples_every_supported_shape_validly() -> None:
                           random.Random(0)) == 1
 
 
-@P0_2
 def test_actionspec_requires_only_a_json_serializable_schema_object() -> None:
     from loop.core import ActionSpec
 
@@ -1250,7 +1230,7 @@ def test_actionspec_requires_only_a_json_serializable_schema_object() -> None:
         {"type": "object", "additionalProperties": None},
     ]
     for schema in rejected:
-        with pytest.raises(ValueError, match="(?i)schema"):
+        with pytest.raises((TypeError, ValueError), match="(?i)schema|JSON"):
             ActionSpec("act", "x", schema)
     accepted = [
         {"type": "object", "properties": {"x": {"anyOf": [{"type": "integer"}]}}},

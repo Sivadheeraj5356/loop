@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import functools
 import hashlib
 import json
+import math
 import random
 import re
 import string
@@ -80,7 +82,11 @@ class ActionSpec:
     def __post_init__(self) -> None:
         if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", self.name):
             raise ValueError(f"action name must match [a-zA-Z0-9_-]{{1,64}}: {self.name!r}")
-        _check_schema(self.json_schema, f"{self.name}:$")
+        schema = self.json_schema
+        extra = schema.get("additionalProperties", True) if isinstance(schema, dict) else None
+        if not isinstance(extra, bool | dict) or not json.dumps(schema, allow_nan=False):
+            raise ValueError(f"{self.name}: json_schema must be a JSON object whose"
+                             f" additionalProperties is a boolean or a schema: {schema!r}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -205,52 +211,63 @@ def make_rng(seed: int, branch: str, stream: str, key: Any) -> random.Random:
 
 
 # ------------------------------------------- JSON-schema subset: check + sample
-# Exactly these keywords are understood; `ActionSpec` rejects any schema using another.
+# Understood: type (name or list), enum, const, anyOf/oneOf, local $ref, numeric and size
+# bounds, items, properties, required, additionalProperties. Anything else is ignored.
 
 _TYPES: dict[str, tuple[type, ...]] = {
     "object": (dict,), "array": (list,), "string": (str,), "boolean": (bool,),
     "integer": (int,), "number": (int, float), "null": (type(None),),
 }
 _SIZE_BOUNDS = {"string": ("minLength", "maxLength"), "array": ("minItems", "maxItems")}
-_KEYWORDS = {"type", "enum", "minimum", "maximum", "minLength", "maxLength", "items", "minItems",
-             "maxItems", "properties", "required", "additionalProperties", "title", "description",
-             "default", "examples"}
+_BOUNDED = (*_SIZE_BOUNDS, "integer", "number")
 
 
-def _check_schema(schema: Any, path: str) -> None:
-    """Raise on any schema the validator and sampler below would silently misread."""
-    if not isinstance(schema, dict):
-        raise ValueError(f"{path}: schema must be an object, got {schema!r}")
-    kind, unknown = schema.get("type"), sorted(set(schema) - _KEYWORDS)
-    typed = isinstance(kind, str) and kind in _TYPES and (kind != "array" or "items" in schema)
-    if unknown or not (typed or "enum" in schema):
-        raise ValueError(f"{path}: unsupported JSON Schema (keywords {unknown}, type {kind!r});"
-                         f" supported: {sorted(_KEYWORDS)}, typed arrays need `items`")
-    if not isinstance(schema.get("additionalProperties", False), bool):
-        raise ValueError(f"{path}: additionalProperties must be a boolean")
-    for key, sub in schema.get("properties", {}).items():
-        _check_schema(sub, f"{path}.{key}")
-    if "items" in schema:
-        _check_schema(schema["items"], f"{path}[]")
+def _deref(schema: dict[str, Any], root: dict[str, Any]) -> dict[str, Any]:
+    """Follow local `$ref`s (`#/$defs/X`, `#/definitions/X`) from the root schema."""
+    while "$ref" in schema:
+        schema = functools.reduce(lambda node, key: node[key], schema["$ref"][2:].split("/"), root)
+    return schema
 
 
-def schema_error(value: Any, schema: dict[str, Any], path: str = "$") -> str | None:
+def _bounds(schema: dict[str, Any], kind: str) -> tuple[Any, Any]:
+    """Inclusive (lo, hi) of a sized or numeric `kind`: exclusive bounds move one float in."""
+    if kind in _SIZE_BOUNDS:
+        return schema.get(_SIZE_BOUNDS[kind][0], 0), schema.get(_SIZE_BOUNDS[kind][1], math.inf)
+    lo, hi = schema.get("minimum", -math.inf), schema.get("maximum", math.inf)
+    if "exclusiveMinimum" in schema:
+        lo = max(lo, math.nextafter(schema["exclusiveMinimum"], math.inf))
+    if "exclusiveMaximum" in schema:
+        hi = min(hi, math.nextafter(schema["exclusiveMaximum"], -math.inf))
+    return lo, hi
+
+
+def schema_error(value: Any, schema: dict[str, Any], path: str = "$",
+                 root: dict[str, Any] | None = None) -> str | None:
     """Return why `value` violates `schema`, or None when it conforms."""
-    kind, is_bool = schema.get("type"), isinstance(value, bool)
-    if kind in _TYPES and not (isinstance(value, _TYPES[kind]) and is_bool == (kind == "boolean")):
-        return f"{path}: expected {kind}"  # bool is an int in Python, never in JSON
-    if "enum" in schema and value not in schema["enum"]:
-        return f"{path}: not one of {schema['enum']}"
-    lo_key, hi_key = _SIZE_BOUNDS.get(kind, ("minimum", "maximum"))
-    measure = len(value) if kind in _SIZE_BOUNDS else value
-    if kind in _SIZE_BOUNDS or kind in ("integer", "number"):
-        if measure < schema.get(lo_key, measure) or measure > schema.get(hi_key, measure):
-            return f"{path}: outside {lo_key}/{hi_key}"
+    root = root or schema
+    schema = _deref(schema, root)
+    for key in ("anyOf", "oneOf"):
+        if key in schema and all(schema_error(value, s, path, root) for s in schema[key]):
+            return f"{path}: matches no {key} branch"
+    kinds = schema.get("type", ())
+    kinds = (kinds,) if isinstance(kinds, str) else kinds
+    kind = next((k for k in kinds or _TYPES if isinstance(value, _TYPES.get(k, ()))
+                 and isinstance(value, bool) == (k == "boolean")), None)  # bool is no JSON int
+    if kinds and kind is None:
+        return f"{path}: expected {' or '.join(kinds)}"
+    allowed = [schema["const"]] if "const" in schema else schema.get("enum")
+    if allowed is not None and not any(  # 1 == True in Python, never in JSON
+            value == a and isinstance(value, bool) == isinstance(a, bool) for a in allowed):
+        return f"{path}: not one of {allowed}"
+    if kind in _BOUNDED:
+        lo, hi = _bounds(schema, kind)
+        if not lo <= (len(value) if kind in _SIZE_BOUNDS else value) <= hi:
+            return f"{path}: outside [{lo}, {hi}]"
     if kind == "array":
-        return _first(schema_error(v, schema["items"], f"{path}[{i}]")
+        return _first(schema_error(v, schema.get("items", {}), f"{path}[{i}]", root)
                       for i, v in enumerate(value))
     if kind == "object":
-        return _object_error(value, schema, path)
+        return _object_error(value, schema, path, root)
     return None
 
 
@@ -258,39 +275,45 @@ def _first(errors: Iterable[str | None]) -> str | None:
     return next((e for e in errors if e), None)
 
 
-def _object_error(value: dict[str, Any], schema: dict[str, Any], path: str) -> str | None:
-    props = schema.get("properties", {})
+def _object_error(value: dict[str, Any], schema: dict[str, Any], path: str,
+                  root: dict[str, Any]) -> str | None:
+    props, extra = schema.get("properties", {}), schema.get("additionalProperties", True)
     missing = [k for k in schema.get("required", ()) if k not in value]
-    if missing:
-        return f"{path}: missing {missing}"
-    extra = [k for k in value if k not in props]
-    if extra and schema.get("additionalProperties") is False:
-        return f"{path}: unexpected {extra}"
-    return _first(schema_error(v, props[k], f"{path}.{k}") for k, v in value.items()
-                  if k in props)
+    unexpected = [k for k in value if k not in props] if extra is False else []
+    if missing or unexpected:
+        return f"{path}: missing {missing}, unexpected {unexpected}"
+    return _first(schema_error(v, sub, f"{path}.{k}", root) for k, v in value.items()
+                  if isinstance(sub := props.get(k, extra), dict))
 
 
-def random_payload(schema: dict[str, Any], rng: random.Random) -> Any:
+def random_payload(schema: dict[str, Any], rng: random.Random,
+                   root: dict[str, Any] | None = None) -> Any:
     """Draw a value that satisfies `schema` (same keyword subset as above)."""
-    if "enum" in schema:
-        return rng.choice(schema["enum"])
-    kind = schema["type"]
+    root = root or schema
+    schema = _deref(schema, root)
+    for key in ("anyOf", "oneOf"):
+        if key in schema:
+            return random_payload(rng.choice(schema[key]), rng, root)
+    if "const" in schema or "enum" in schema:
+        return schema["const"] if "const" in schema else rng.choice(schema["enum"])
+    kind = schema.get("type") or ("object" if "properties" in schema else "null")
+    kind = kind if isinstance(kind, str) else rng.choice(kind)
     if kind == "object":
-        return {k: random_payload(sub, rng) for k, sub in schema.get("properties", {}).items()}
-    if kind == "boolean":
-        return rng.random() < 0.5
-    if kind == "null":
-        return None
-    lo_key, hi_key = _SIZE_BOUNDS.get(kind, ("minimum", "maximum"))
-    lo = schema.get(lo_key, 0)
-    hi = schema.get(hi_key, lo + (8 if kind in _SIZE_BOUNDS else 100))
+        return {k: random_payload(sub, rng, root)
+                for k, sub in schema.get("properties", {}).items()}
+    if kind not in _BOUNDED:
+        return rng.random() < 0.5 if kind == "boolean" else None
+    lo, hi = _bounds(schema, kind)
+    lo = lo if lo != -math.inf else 0 if hi >= 0 else hi - 100
+    hi = hi if hi != math.inf else lo + (8 if kind in _SIZE_BOUNDS else 100)
     if kind == "number":
         return min(max(rng.uniform(lo, hi), lo), hi)
-    n = rng.randint(lo, hi)
+    n = rng.randint(math.ceil(lo), math.floor(hi))
     if kind == "string":
         return "".join(rng.choice(string.ascii_lowercase) for _ in range(n))
-    if kind == "array":
-        return [random_payload(schema["items"], rng) for _ in range(n)]
+    if kind == "array":  # with no `items` any element would do: emit as few as allowed
+        return [random_payload(schema.get("items", {}), rng, root)
+                for _ in range(n if "items" in schema else lo)]
     return n
 
 
