@@ -119,6 +119,10 @@ def write_state(trial_dir: Path, *, contract: str, params: dict[str, Any], seed:
     return path
 
 
+def _no_nan(token: str) -> Any:
+    raise ValueError(f"non-JSON constant: {token}")
+
+
 def read_state(path: Path) -> dict[str, Any]:
     """Load and validate `state.json` from a file path or a paused trial directory."""
     p = Path(path)
@@ -126,7 +130,7 @@ def read_state(path: Path) -> dict[str, Any]:
     if not target.is_file():
         raise ValueError(f"state file not found: {target}")
     try:
-        raw = json.loads(target.read_text(encoding="utf-8"))
+        raw = json.loads(target.read_text(encoding="utf-8"), parse_constant=_no_nan)
     except (OSError, ValueError) as exc:
         raise ValueError(f"invalid state file {target}: {exc}") from exc
     if not isinstance(raw, dict):

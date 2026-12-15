@@ -1137,3 +1137,45 @@ def test_cli_run_flag_budget_and_pause_options() -> None:
     assert len(options) <= 12, [p.name for p in options]
     all_opts = {opt for p in options for opt in p.opts}
     assert "--stop-at" in all_opts and "--from" in all_opts
+
+
+async def test_on_pause_not_called_when_paused_outcome_metrics_are_nan() -> None:
+    from loop.core import Outcome, run_trial
+
+    class _NanPausedEnv(_PauseableEnv):
+        async def wait(self, ctx: Any) -> Any:
+            if ctx.boundary("round", 2):
+                return Outcome("paused", None, metrics={"bad": float("nan")})
+            return Outcome("completed")
+
+    called: list[dict[str, Any]] = []
+    out = await run_trial(
+        _NanPausedEnv(probes=[]), _trial(), {s: _bid_fixed for s in SEATS},
+        stop_at=("round", 2), on_pause=called.append,
+    )
+    assert out.status == "error" and out.fault == "env"
+    assert called == []
+
+
+def test_read_state_rejects_nan_and_infinity(tmp_path: Path) -> None:
+    from loop.store import read_state
+
+    for token in ("NaN", "Infinity", "-Infinity"):
+        p = tmp_path / f"bad_{token}.json"
+        p.write_text(
+            f'{{"contract":"c","params":{{}},"seed":1,"env_state":{{"x":{token}}}}}',
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError, match="non-JSON"):
+            read_state(p)
+
+
+async def test_run_trial_rejects_bad_initial_state_up_front() -> None:
+    from loop.core import run_trial
+
+    with pytest.raises(TypeError):
+        await run_trial(_PauseableEnv(probes=[]), _trial(), {s: _bid_fixed for s in SEATS},
+                        initial_state=["not-a-dict"])  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        await run_trial(_PauseableEnv(probes=[]), _trial(), {s: _bid_fixed for s in SEATS},
+                        initial_state={"x": float("nan")})

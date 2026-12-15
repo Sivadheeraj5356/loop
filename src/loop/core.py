@@ -557,27 +557,31 @@ async def run_trial(env: Environment, trial: Trial, runners: dict[str, SeatRunne
     port = MediatedPort(env, trial, sink, stop_at=stop_at)
     if set(port.specs) - set(runners):
         raise ValueError(f"no runner for seats {sorted(set(port.specs) - set(runners))}")
+    restored: dict[str, Any] | None = None
+    if initial_state is not None:
+        if not isinstance(initial_state, dict):
+            raise TypeError(f"initial_state must be a dict, got {type(initial_state).__name__}")
+        restored = json.loads(json.dumps(initial_state, allow_nan=False))
     port.emit("trial.start", {"contract": trial.contract, "seats": list(port.specs),
                               "roles": {s: spec.role for s, spec in port.specs.items()}})
     port.emit("trial.meta", {"branch": trial.branch, "from_state": trial.from_state,
                              "params": trial.params, "seed": trial.seed}, vis="kernel")
     try:
         try:
-            outcome = await _play(port, runners, trial_timeout_sec, connect_timeout_sec,
-                                  initial_state)
+            outcome = await _play(port, runners, trial_timeout_sec, connect_timeout_sec, restored)
         finally:
             await env.close(port.ctx)
     except InfraError as exc:
         outcome = _error("infra", "harness", exc)
     except Exception as exc:
         outcome = _error("env", "contract", port.env_error or exc)
-    if outcome.status == "paused" and port.paused_state is not None and on_pause is not None:
-        on_pause(json.loads(json.dumps(port.paused_state, sort_keys=True, allow_nan=False)))
     try:
-        port.emit("trial.end", outcome.public())
+        json.dumps(outcome.public(), sort_keys=True, allow_nan=False)
     except (TypeError, ValueError) as exc:  # the contract's metrics are not JSON
         outcome = _error("env", "contract", exc)
-        port.emit("trial.end", outcome.public())
+    if outcome.status == "paused" and port.paused_state is not None and on_pause is not None:
+        on_pause(port.paused_state)
+    port.emit("trial.end", outcome.public())
     return outcome
 
 
@@ -588,7 +592,7 @@ async def _play(port: MediatedPort, runners: dict[str, SeatRunner], trial_timeou
         restore = getattr(port.env, "restore_state", None)
         if not callable(restore):
             raise TypeError(f"{type(port.env).__name__} does not implement restore_state()")
-        restore(json.loads(json.dumps(initial_state, allow_nan=False)))
+        restore(initial_state)
     await port.env.start(port.ctx)  # seats start only once the contract has dealt
     tasks = {s: asyncio.ensure_future(runners[s](
         s, seat_port(port, s), make_rng(trial.seed, trial.branch, "seat", s))) for s in port.specs}
