@@ -16,11 +16,13 @@ body{margin:0;font:13px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",system-
 .wrap{max-width:1280px;margin:0 auto;padding:12px 20px 48px}
 .mono,.num,.seq,.chip,pre{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
 .num{font-variant-numeric:tabular-nums}
-header{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;padding-bottom:10px;border-bottom:1px solid var(--line)}
-h1{margin:0;font-size:20px;letter-spacing:-.01em}
-.sub{color:var(--t3);font-size:11.5px;margin-top:2px;display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+header{display:flex;gap:10px;align-items:center;justify-content:space-between;padding-bottom:10px;border-bottom:1px solid var(--line)}
+header .title{min-width:0;flex:1 1 auto}
+h1{margin:0;font-size:20px;letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sub{color:var(--t3);font-size:11.5px;margin-top:2px;display:flex;gap:6px;align-items:center;white-space:nowrap;overflow:hidden}
 .lens-pill{font-size:12px;font-weight:650;padding:2px 9px;border-radius:99px;border:1px solid var(--priv);color:var(--t1);background:var(--priv-bg)}
-.controls{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.controls{display:flex;gap:8px;align-items:center;flex-shrink:0}
+@media (max-width:760px){header{flex-wrap:wrap}.controls{flex-wrap:wrap}}
 button,select,input{font:inherit;color:var(--t1);background:var(--s2);border:1px solid var(--line);border-radius:7px;padding:4px 10px}
 button{cursor:pointer}button:hover{border-color:var(--accent)}button:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 button.on{background:var(--accent);color:#fff;border-color:var(--accent)}
@@ -139,6 +141,10 @@ details.tool summary::before{content:"▸";color:var(--t3)}details.tool[open] su
 .sbars .lead{font-weight:800}.sbars .seat-tag.lead{box-shadow:0 0 0 2px var(--pos)}
 .sbars .more{grid-column:1/-1;justify-self:start}
 .zbar.one::before{display:none}
+.flags{display:flex;flex-direction:column;gap:6px;margin-top:8px}
+.flags .row{gap:5px}.flags .mark{font-weight:800;min-width:16px}.flags .mark.pos{color:var(--pos)}.flags .off .seat-tag{opacity:.55}
+.you{margin-top:10px;padding:8px 10px;border:1px solid var(--priv);border-radius:9px;background:var(--priv-bg);display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center}
+.lanes select{padding:2px 6px;font-size:12px}
 .stage{position:relative}
 .stage-h{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:6px}
 .flash{padding:6px 11px;border-radius:8px;font-weight:700;margin:4px 0 8px;background:var(--chg);border:1px solid var(--accent);animation:pop .45s ease-out}
@@ -153,19 +159,20 @@ details.tool summary::before{content:"▸";color:var(--t3)}details.tool[open] su
 .ladder .last{text-align:right;font-weight:700}
 .suit{font-size:17px;line-height:1;margin-right:5px;color:var(--t1)}.suit.red{color:#ef4444}
 .lsuit{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
-.seat-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:8px}
+.seat-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:8px;align-content:start}
+.seat-cards.two{grid-template-columns:repeat(2,minmax(0,1fr))}
 .scard{background:var(--s2);border:1px solid var(--line);border-radius:9px;padding:7px 9px;display:flex;flex-direction:column;gap:5px;min-width:0}
 .scard.me{border-color:var(--priv)}.scard.hit{animation:glow 1.2s ease-out}
 .scard .top{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
 .hold{display:flex;gap:6px;flex-wrap:wrap;font-size:12px}.hchip{display:inline-flex;align-items:center;gap:2px}
 .bline{display:grid;grid-template-columns:64px 1fr auto;gap:6px;align-items:center;font-size:11.5px;color:var(--t3)}
-.ring{position:relative;height:380px;margin:4px 0}
+.ring{position:relative;height:380px;max-width:860px;margin:4px auto}
 .ring-c{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:min(300px,34%);text-align:center;display:flex;flex-direction:column;gap:6px;align-items:center}
 .phase{font-size:15px;font-weight:800;padding:4px 14px;border-radius:99px;background:var(--s3);border:1px solid var(--line)}
 .phase.night{background:#1e1b4b;color:#c7d2fe;border-color:#4338ca}.phase.vote{border-color:var(--warn);color:var(--warn)}.phase.over{border-color:var(--pos);color:var(--pos)}
 .tally{display:grid;grid-template-columns:auto 1fr auto;gap:3px 6px;align-items:center;width:100%;font-size:11.5px}
 .mcard{position:absolute;transform:translate(-50%,-50%);width:158px;background:var(--s2);border:1px solid var(--line);border-radius:10px;padding:6px 8px;display:flex;flex-direction:column;gap:3px;font-size:11.5px}
-.mcard.dead{opacity:.5;background:var(--s1)}.mcard.dead .seat-tag{filter:grayscale(1)}
+.mcard.dead{opacity:.8;background:var(--s1);border-style:dashed}.mcard.dead .seat-tag{filter:grayscale(.7)}
 .mcard.hit{animation:glow 1.4s ease-out;opacity:1}
 .mcard .top{display:flex;gap:5px;align-items:center;flex-wrap:wrap}
 .life{font-size:13px;color:var(--pos)}.mcard.dead .life{color:var(--neg)}
@@ -276,7 +283,10 @@ const SERIES_SKIP = /^(tick|ticks|tick_in_round|round|rounds|seq|seats?|cursor|s
 const INV_RE = /(^|_)(conserved|solvent|valid|ok|balanced|consistent)$/;
 const VIOL_RE = /(^|_)(violations?|conservation_error)$/;
 const COUNT_RE = /^(n|num|total)_|_(count|active|posted|played)$/;
-const TRUTH_RE = /^(ground_truth|truth|true_value|answer)$/;
+const TRUTH_RE = /^(ground_truth|truth|true_value|answer|resolved_yes|resolved)$/;
+const LEAD = ["pnl", "score", "profit", "reward", "payoff", "points", "return", "wealth", "best"];  // named scores, surest first
+const OF_BOUND = ["", "s", "_played", "_found", "_used", "_spent", "_taken"];  // `max_rounds` caps `rounds_played`
+const MONEY_RE = /pnl|cash|payout|profit|reward|balance|winnings|score|shares/;
 const POLL_RE = /^(await_turn|observe|wait|poll|get_events|status)$/;
 const WARN_RE = /rejected|fault|fail|collapse|crash|error|illegal|timeout/i;
 const LENS_SEAT = String(D.lens || "").startsWith("seat:") ? String(D.lens).slice(5) : null;
@@ -293,7 +303,7 @@ const el = (tag, cls, text) => {
   return n;
 };
 
-let TR = null, CHAPS = [], SEATS = [], PREV = new Map(), SERIES = [], MM = null, TALLY = new Map(), AG = null;
+let TR = null, CHAPS = [], SEATS = [], PREV = new Map(), SERIES = [], MM = null, TALLY = new Map(), AG = null, CAPS = {}, TOP = [], HILITE = null;
 let trialIdx = 0, activeLane = "all", activeKind = "", query = "", activeTick = null, timer = null, grouping = true;
 const trialSel = $("trial-sel"), lanePills = $("lane-pills"), kindSel = $("kind-sel"), searchBox = $("search-box");
 const tl = $("timeline"), tickRange = $("tick-range"), tickLabel = $("tick-label"), allBtn = $("all-btn"), playBtn = $("play-btn");
@@ -330,6 +340,7 @@ function briefObj(v, limit, depth) {
   }
   return out || (Array.isArray(v) ? "[]" : "{}");
 }
+const plain = t => String(t).replace(/`|\*\*/g, "");  // prose shows text, not raw markdown
 const kfmt = n => Math.abs(n) >= 1000 ? (n / 1000).toFixed(1) + "k" : fmtNum(n);
 const signCls = v => typeof v === "number" ? (v > 0 ? "pos" : v < 0 ? "neg" : "") : "";
 const signed = v => (typeof v === "number" && v > 0 ? "+" : "") + fmtVal(v);
@@ -349,9 +360,10 @@ function seatOrder(t) {
   for (const e of t.events) add(actorOf(e));
   return order;
 }
-function seatColor(s) {
+function seatColor(s) {  // past 12 seats only the top 5 and "you" keep a hue: the rest are calm slate
   const i = SEATS.indexOf(s);
-  if (i < 0) return "#64748b";
+  if (i < 0 || (HILITE && !HILITE.includes(s))) return "#64748b";
+  if (HILITE) return PALETTE[HILITE.indexOf(s)];
   return i < PALETTE.length ? PALETTE[i] : `hsl(${Math.round(i * 137.508) % 360} 60% ${i % 2 ? 40 : 56}%)`;
 }
 const orderSeats = keys => keys.slice().sort((a, b) => SEATS.indexOf(a) - SEATS.indexOf(b));
@@ -381,6 +393,7 @@ function shapeOf(v) {
   const seatKeyed = keys.length >= 2 && keys.every(k => SEATS.includes(k));
   if (seatKeyed && vals.every(isScalar)) return "seatmap";
   if (seatKeyed && vals.every(isObj)) return "matrix";
+  if (keys.length >= 2 && keys.length <= 24 && vals.every(x => isObj(x) && Object.values(x).every(y => typeof y === "number"))) return "matrix";
   return null;
 }
 function skipKeys(e) {
@@ -425,7 +438,10 @@ function modelMetrics(t) {
     } else if (COUNT_RE.test(k)) out.counts.push([k, v]);
     else out.rest.push([k, v]);
   }
-  for (const rows of out.stand.values()) rows.sort((a, b) => b.v - a.v);
+  for (const rows of out.stand.values()) {  // shared ranks: seats equal as shown share a rank and medal
+    rows.sort((a, b) => b.v - a.v);
+    rows.forEach((r, i) => { r.rank = i && signed(r.v) === signed(rows[i - 1].v) ? rows[i - 1].rank : i + 1; });
+  }
   return out;
 }
 function seatSuffix(k) {
@@ -467,7 +483,7 @@ function modelSeries() {  // system (world) series first, then the lens seat's o
   const list = [];
   for (const [name, arr] of map) {
     const pts = arr.filter(v => v !== null);
-    if (pts.length >= need && new Set(pts).size > 1) list.push({name, arr, n: pts.length, own: own.get(name)});
+    if (pts.length >= need && new Set(pts).size > (pts.length >= 4 ? 1 : 2)) list.push({name, arr, n: pts.length, own: own.get(name)});
   }
   return list.sort((a, b) => (a.own - b.own) || (b.n - a.n));
 }
@@ -535,8 +551,8 @@ function matrixTable(k, v, root) {  // seat × category; a column named by a sib
   const hot = new Set(Object.values(root).filter(x => typeof x === "string"));
   const th = c => { const h = el("th", hot.has(c) ? "hot" : "", c); if (hot.has(c)) h.title = "named elsewhere in this event"; return h; };
   const box = el("div", "block");
-  box.append(el("div", "block-h", k), table(["", ...cols.map(th)], orderSeats(Object.keys(v)).map(s => [seatTag(s),
-    ...cols.map(c => el("td", "num " + (hot.has(c) ? "hot" : ""), fmtVal(v[s][c], c)))])));
+  box.append(el("div", "block-h", k), table(["", ...cols.map(th)], orderSeats(Object.keys(v)).map(s => [SEATS.includes(s) ? seatTag(s) : s,
+    ...cols.map(c => el("td", "num " + (hot.has(c) ? "hot" : "") + (v[s][c] === 0 ? " dim" : ""), v[s][c] === 0 ? "·" : fmtVal(v[s][c], c)))])));
   return box;
 }
 
@@ -545,7 +561,7 @@ function walk(obj, skip, path, depth, ctx) {
   for (const [k, v] of Object.entries(obj)) {
     if (skip.has(k) || isEmpty(v)) continue;
     const p = path ? path + "." + k : k, sh = shapeOf(v);
-    if (PROSE_KEYS.has(k) && typeof v === "string" && v.trim()) { ctx.blocks.push(el("div", "prose", v)); continue; }
+    if (PROSE_KEYS.has(k) && typeof v === "string" && v.trim()) { ctx.blocks.push(el("div", "prose", plain(v))); continue; }
     if (sh === "seatmap") { ctx.blocks.push(seatStrip(k, v)); continue; }
     if (sh === "matrix") { ctx.blocks.push(matrixTable(k, v, ctx.root)); continue; }
     if (sh === "book") { ctx.blocks.push(bookGrid([[k, v]])); continue; }
@@ -660,7 +676,8 @@ function burstTable(rows, cols) {  // several varying values: a compact ledger
   return table(["#", ...(actors ? ["actor"] : []), ...cols.map(lastSeg)], rows.map(r => [String(r.e.seq),
     ...(actors ? [wrapCell(seatTag(r.a), false)] : []), ...cols.map(c => el("td", "num", fmtVal(r.lv[c], lastSeg(c))))]));
 }
-function laneOk(e) { return activeLane === "all" || e.kind === "tick" || actorOf(e) === activeLane; }
+function laneOk(e) { return activeLane === "all" || e.kind === "tick" || actorOf(e) === activeLane || (activeLane === "top" && TOP.includes(actorOf(e))); }
+const clockWord = () => CHAPS.some(c => c.tick) ? "tick" : "step";  // a live floor has steps, never "0 ticks"
 function renderTimeline() {
   const pool = activeTick === null ? TR.events : (CHAPS[activeTick] ? CHAPS[activeTick].events : []);
   const q = query.trim().toLowerCase();
@@ -680,81 +697,93 @@ function renderTimeline() {
   if (!cards) tl.append(el("div", "empty", "No events match the current filters."));
   allBtn.classList.toggle("on", activeTick === null);
   const ticks = CHAPS.filter(c => c.tick).length;
-  tickLabel.textContent = activeTick === null ? `All ticks (${ticks})` : `${CHAPS[activeTick].label} · ${activeTick + 1}/${CHAPS.length}`;
+  tickLabel.textContent = activeTick === null ? `All ${clockWord()}s (${ticks || CHAPS.length})` : `${CHAPS[activeTick].label} · ${activeTick + 1}/${CHAPS.length}`;
   renderStage();
   drawCharts();
 }
 
 // ------------------------------------------------------------------ charts (canvas only)
 function cssVar(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
-function drawLine(cv, arr, opts) {
-  const dpr = window.devicePixelRatio || 1, w = cv.clientWidth || 600, h = opts.h;
+function niceTicks(lo, hi) {  // 3-5 round-numbered gridlines across [lo, hi]
+  const raw = (hi - lo) / 4, mag = Math.pow(10, Math.floor(Math.log10(raw))), step = [1, 2, 2.5, 5, 10].map(m => m * mag).find(st => (hi - lo) / st <= 4.5);
+  const out = [];
+  for (let v = Math.ceil(lo / step) * step; v <= hi + step * 1e-9; v += step) out.push(Number(v.toPrecision(12)));
+  return out;
+}
+function drawLine(cv, lines, opts) {  // lines: [{arr, color}]; opts.refs: dashed [{v, color}] (truth, limits)
+  const dpr = window.devicePixelRatio || 1, w = cv.clientWidth || 600, h = opts.h, refs = opts.refs || [];
   cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); cv.style.height = h + "px";
   const ctx = cv.getContext("2d");
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, w, h);
-  let lo = Infinity, hi = -Infinity;  // plain loop: a huge series must never overflow the stack
-  for (const v of arr) if (v !== null) { if (v < lo) lo = v; if (v > hi) hi = v; }
-  if (opts.truth !== undefined) { if (opts.truth < lo) lo = opts.truth; if (opts.truth > hi) hi = opts.truth; }
+  let lo = Infinity, hi = -Infinity, n = 0;  // plain loops: a huge series must never overflow the stack
+  for (const l of lines) { n = Math.max(n, l.arr.length); for (const v of l.arr) if (v !== null) { if (v < lo) lo = v; if (v > hi) hi = v; } }
+  for (const r of refs) { if (r.v < lo) lo = r.v; if (r.v > hi) hi = r.v; }
   if (!(hi > lo)) { lo -= 1; hi += 1; }
-  const padL = opts.axes ? 52 : 3, padR = 10, padT = 8, padB = opts.axes ? 20 : 4, n = arr.length;
+  const padL = opts.axes ? 52 : 3, padR = 10, padT = 8, padB = opts.axes ? 20 : 4;
   const X = i => padL + (n <= 1 ? 0.5 : i / (n - 1)) * (w - padL - padR);
   const Y = v => padT + (1 - (v - lo) / (hi - lo)) * (h - padT - padB);
   ctx.font = "11px ui-monospace, Menlo, monospace"; ctx.lineWidth = 1;
   if (opts.axes) {
-    ctx.strokeStyle = cssVar("--line"); ctx.fillStyle = cssVar("--t3");
-    for (const v of [lo, hi]) {
-      ctx.beginPath(); ctx.moveTo(padL, Y(v)); ctx.lineTo(w - padR, Y(v)); ctx.stroke();
-      ctx.textAlign = "right"; ctx.textBaseline = "middle"; ctx.fillText(fmtNum(v), padL - 6, Y(v));
-    }
+    ctx.strokeStyle = cssVar("--line"); ctx.fillStyle = cssVar("--t3"); ctx.textAlign = "right"; ctx.textBaseline = "middle";
+    for (const v of niceTicks(lo, hi)) { ctx.beginPath(); ctx.moveTo(padL, Y(v)); ctx.lineTo(w - padR, Y(v)); ctx.stroke(); ctx.fillText(fmtNum(v), padL - 6, Y(v)); }
     ctx.textBaseline = "alphabetic";
     ctx.textAlign = "left"; ctx.fillText(CHAPS[0] ? CHAPS[0].label : "", padL, h - 4);
     ctx.textAlign = "right"; ctx.fillText(CHAPS[n - 1] ? CHAPS[n - 1].label : "", w - padR, h - 4);
   }
-  if (opts.truth !== undefined) {
-    ctx.save(); ctx.setLineDash([4, 4]); ctx.strokeStyle = cssVar("--warn");
-    ctx.beginPath(); ctx.moveTo(padL, Y(opts.truth)); ctx.lineTo(w - padR, Y(opts.truth)); ctx.stroke(); ctx.restore();
+  for (const r of refs) {
+    ctx.save(); ctx.setLineDash([5, 4]); ctx.strokeStyle = r.color; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(padL, Y(r.v)); ctx.lineTo(w - padR, Y(r.v)); ctx.stroke(); ctx.restore();
   }
   if (opts.cursor !== null && opts.cursor !== undefined) {
     ctx.strokeStyle = cssVar("--t3"); ctx.beginPath(); ctx.moveTo(X(opts.cursor), padT); ctx.lineTo(X(opts.cursor), h - padB); ctx.stroke();
   }
-  ctx.strokeStyle = opts.color; ctx.fillStyle = opts.color; ctx.lineWidth = 2; ctx.beginPath();
-  let started = false;
-  arr.forEach((v, i) => { if (v === null) return; if (started) ctx.lineTo(X(i), Y(v)); else { ctx.moveTo(X(i), Y(v)); started = true; } });
-  ctx.stroke();
-  arr.forEach((v, i) => {
-    if (v === null) return;
-    ctx.beginPath(); ctx.arc(X(i), Y(v), i === opts.cursor ? 4.5 : 2.5, 0, 6.2832); ctx.fill();
-  });
+  for (const l of lines) {
+    ctx.strokeStyle = l.color; ctx.fillStyle = l.color; ctx.lineWidth = 2; ctx.beginPath();
+    let started = false;
+    l.arr.forEach((v, i) => { if (v === null) return; if (started) ctx.lineTo(X(i), Y(v)); else { ctx.moveTo(X(i), Y(v)); started = true; } });
+    ctx.stroke();
+    l.arr.forEach((v, i) => { if (v !== null) { ctx.beginPath(); ctx.arc(X(i), Y(v), i === opts.cursor ? 4.5 : 2.5, 0, 6.2832); ctx.fill(); } });
+  }
 }
 function valueAt(arr, idx) {  // the latest value at or before chapter `idx`
   for (let i = Math.min(idx, arr.length - 1); i >= 0; i--) if (arr[i] !== null) return arr[i];
   return null;
 }
+function capFor(k) {  // the bound named exactly for `k`: `max_bid` never caps `bid_volume`
+  for (const [n, v] of Object.entries(CAPS)) if (n === k + "s" || OF_BOUND.some(x => n + x === k)) return v;
+  return undefined;
+}
+function refsFor(main) {  // dashed lines: a 0/1 truth beside a probability, or the series' own limit
+  const [kind, path] = main.name.split(" · "), refs = [], cap = capFor(lastSeg(path)) ?? capFor(kind);  // `outbreak · total`
+  const tk = MM.order.find(k => TRUTH_RE.test(k)), raw = tk === undefined ? undefined : MM.m[tk];
+  const truth = typeof raw === "number" ? raw : raw === true || /^yes$/i.test(raw) ? 1 : raw === false || /^no$/i.test(raw) ? 0 : undefined;
+  if (truth !== undefined && main.arr.every(v => v === null || (v >= 0 && v <= 1))) refs.push({v: truth, color: cssVar("--warn"), name: tk});
+  if (cap !== undefined) refs.push({v: cap, color: cssVar("--neg"), name: "limit"});
+  return refs;
+}
 function drawCharts() {
-  const sec = $("chart-section");
-  sec.hidden = !SERIES.length;
-  if (!SERIES.length || $("pane-timeline").hidden) return;
-  const cur = activeTick, at = cur === null ? CHAPS.length - 1 : cur, main = SERIES[0];
-  const truthKey = MM.order.find(k => TRUTH_RE.test(k) && typeof MM.m[k] === "number");
-  const truth = truthKey ? MM.m[truthKey] : undefined;
-  const color = cssVar("--accent");
-  drawLine($("chart-main"), main.arr, {h: 130, axes: true, cursor: cur, truth, color});
+  const sec = $("chart-section"), own = STAGE && STAGE.chart ? guard(() => STAGE.chart(), null) : null;
+  sec.hidden = !SERIES.length && !own;
+  if (sec.hidden || $("pane-timeline").hidden) return;
+  const cur = activeTick, at = cur === null ? CHAPS.length - 1 : cur, main = SERIES[0], color = cssVar("--accent");
+  const lines = own ? own.lines : [{name: main.name, arr: main.arr, color}], refs = own ? [] : refsFor(main);
+  drawLine($("chart-main"), lines, {h: 130, axes: true, cursor: cur, refs});
   const leg = $("chart-legend");
   leg.replaceChildren();
   const item = (c, name, v) => { const s = el("span"); const sw = el("span", "swatch"); sw.style.setProperty("--c", c); s.append(sw, document.createTextNode(name + " "), el("b", "num", fmtVal(v))); leg.append(s); };
-  item(color, main.name + (cur === null ? " (final)" : " @ " + CHAPS[at].label), valueAt(main.arr, at));
-  if (truth !== undefined) item(cssVar("--warn"), truthKey, truth);
-  $("chart-title").textContent = "Trajectory by tick";
+  for (const l of lines) item(l.color, l.name + (lines.length > 1 ? "" : cur === null ? " (final)" : " @ " + CHAPS[at].label), valueAt(l.arr, at));
+  for (const r of refs) item(r.color, r.name, r.v);
+  $("chart-title").textContent = own ? own.title : `Trajectory by ${clockWord()}`;
   const sparks = $("sparks");
   sparks.replaceChildren();
-  for (const s of SERIES.slice(1, 5)) {
+  for (const s of SERIES.slice(own ? 0 : 1, own ? 4 : 5)) {
     const box = el("div", "spark"), name = el("div", "name", s.name), cv = el("canvas");
     name.title = s.name;
     let lo = Infinity, hi = -Infinity;
     for (const v of s.arr) if (v !== null) { if (v < lo) lo = v; if (v > hi) hi = v; }
-    box.append(name, el("div", "val num", `${fmtVal(valueAt(s.arr, at))}  ·  ${fmtNum(lo)}…${fmtNum(hi)}`), cv);
+    box.append(name, el("div", "val num", `now ${fmtVal(valueAt(s.arr, at))}  ·  range ${fmtNum(lo)}–${fmtNum(hi)}`), cv);
     sparks.append(box);
-    drawLine(cv, s.arr, {h: 40, axes: false, cursor: cur, color});
+    drawLine(cv, [{arr: s.arr, color}], {h: 40, axes: false, cursor: cur});
   }
 }
 
@@ -768,19 +797,19 @@ function headlineProse(t) {
   }
   return null;
 }
-function renderStrip(t) {
-  const strip = $("strip"), st = (t.outcome && t.outcome.status) || "unsealed";
-  strip.replaceChildren(el("span", "badge st-" + (/^[a-z]+$/.test(st) ? st : "unsealed"), st));
-  const hl = headlineProse(t), rules = $("rules");
+const SENTINEL = ([k, v]) => v === -1 && /(^|_)(winner|leader|champion|cornered|id)$/.test(k);  // `winner -1`: nobody
+function renderStrip(t) {  // the hero owns status and outcome: this strip adds only what it does not say
+  const strip = $("strip"), hl = headlineProse(t), rules = $("rules");
+  strip.replaceChildren();
   rules.hidden = true;
   if (hl) {
-    const b = el("button", "hl", hl.text);
+    const b = el("button", "ghost", `📜 ${hl.k} ▾`);
     b.title = "Show the full " + hl.k;
-    b.onclick = () => { rules.hidden = !rules.hidden; };
-    rules.replaceChildren(el("div", "block-h", hl.k), el("div", "prose", hl.text));
+    b.onclick = () => { rules.hidden = !rules.hidden; b.textContent = `📜 ${hl.k} ${rules.hidden ? "▾" : "▴"}`; };
+    rules.replaceChildren(el("div", "block-h", hl.k), el("div", "prose", plain(hl.text)));
     strip.append(b);
   }
-  for (const [k, v] of MM.rest.slice(0, 5)) strip.append(tile(k, v));
+  for (const [k, v] of MM.rest.filter(kv => !SENTINEL(kv) && isScalar(kv[1])).slice(0, 5)) strip.append(tile(k, v));
   if (MM.inv.length) {
     const bad = MM.inv.filter(i => !i.ok);
     const p = el("span", "pill " + (bad.length ? "bad" : "good"), bad.length
@@ -799,6 +828,7 @@ function renderStrip(t) {
     b.onclick = () => openTab("agent");
     strip.append(b);
   }
+  strip.hidden = !strip.childNodes.length;
 }
 function kvSection(title, rows) {
   const sec = el("div", "section"), tb = el("table", "kv");
@@ -813,18 +843,12 @@ function kvSection(title, rows) {
   return sec;
 }
 function scoreSection(pre, rows) {
-  const sec = el("div", "section"), grid = el("div", "score");
-  sec.append(el("div", "block-h", `Standings · ${pre}`), grid);
-  let max = 1e-9;
-  for (const r of rows) if (Math.abs(r.v) > max) max = Math.abs(r.v);
-  for (const r of rows) {
-    const bar = el("div", "zbar"), fill = el("i"), pct = Math.abs(r.v) / max * 50;
-    fill.style.left = (r.v >= 0 ? 50 : 50 - pct) + "%"; fill.style.width = Math.max(pct, 0.6) + "%";
-    fill.style.background = r.v >= 0 ? "var(--pos)" : "var(--neg)";
-    bar.append(fill);
+  const sec = el("div", "section"), grid = el("div", "score"), max = maxAbs(rows.map(r => r.v)), flags = isFlags(rows);
+  sec.append(el("div", "block-h", `Standings · ${pre}`), flags ? flagRows(rows) : grid);
+  for (const r of flags ? [] : rows) {
     const tag = seatTag(r.seat);
     tag.dataset.key = r.k.toLowerCase();
-    grid.append(tag, bar, el("b", "num " + signCls(r.v), signed(r.v)));
+    grid.append(tag, signedBar(r.v, max), el("b", "num " + signCls(r.v), signed(r.v)));
   }
   return sec;
 }
@@ -833,7 +857,7 @@ function renderMetricsPane() {
   body.replaceChildren();
   const grid = el("div", "mgrid");
   if (MM.rest.length) grid.append(kvSection("Outcome", MM.rest));
-  for (const [pre, rows] of MM.stand) grid.append(scoreSection(pre, rows));
+  for (const pre of groupOrder()) grid.append(scoreSection(pre, MM.stand.get(pre)));
   if (MM.inv.length) grid.append(kvSection("Invariants", MM.inv.map(i => [(i.ok ? "✓ " : "✗ ") + i.k, i.v])));
   if (MM.counts.length) grid.append(kvSection("Counts & setup", MM.counts));
   body.append(MM.order.length ? grid : el("div", "empty", "This trial reported no metrics."));
@@ -1057,15 +1081,23 @@ function renderAgent(t) {
 // ------------------------------------------------------------------ stages: show, don't tell
 // A stage folds the lens-visible events up to the scrubber's position into a live board. It is
 // progressive enhancement: it activates only when the trial's own event shapes match.
-const dd = e => isObj(e.data) ? e.data : {};
+const dd = e => isObj(e && e.data) ? e.data : {};
 const human = s => String(s).replace(/[_.]+/g, " ").replace(/^./, c => c.toUpperCase());
-const SUIT = {spades: "♠\uFE0E", clubs: "♣\uFE0E", diamonds: "♦\uFE0E", hearts: "♥\uFE0E"};  // text, not emoji
+const listOf = x => Array.isArray(x) ? x : [];
+const SUIT = {spades: "♠︎", clubs: "♣︎", diamonds: "♦︎", hearts: "♥︎"};  // text, not emoji
+const SUIT_C = {spades: "#60a5fa", clubs: "#22c55e", diamonds: "#f59e0b", hearts: "#ef4444"};
 const STRAIN = {yellow: "#eab308", blue: "#3b82f6", red: "#ef4444"};
-const CITY = {london: ["blue", 90, 60], paris: ["blue", 255, 45], atlanta: ["blue", 105, 165], new_york: ["blue", 250, 140],
-  seoul: ["red", 515, 45], tokyo: ["red", 530, 140], bangkok: ["red", 665, 175], sydney: ["red", 645, 282],
-  mexico_city: ["yellow", 230, 240], miami: ["yellow", 105, 278], lima: ["yellow", 315, 305], sao_paulo: ["yellow", 465, 238]};
+const CITY = {london: ["blue", 100, 45], paris: ["blue", 300, 45], atlanta: ["blue", 100, 135], new_york: ["blue", 300, 135],
+  mexico_city: ["yellow", 100, 228], sao_paulo: ["yellow", 300, 228], miami: ["yellow", 100, 318], lima: ["yellow", 300, 318],
+  seoul: ["red", 560, 45], tokyo: ["red", 560, 135], bangkok: ["red", 680, 205], sydney: ["red", 560, 280]};
+const CITY_NAME = {sao_paulo: "São Paulo"};
+const cityName = c => CITY_NAME[c] || String(c).split(/[_\s]+/).map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(" ");
+const PAWN_AT = [[25, -7], [25, 9], [-25, 9], [-25, -7]];  // fixed offsets outside a city's ring
 const SVG_NS = document.getElementById("svg-ns").namespaceURI;  // read from the DOM: no URL literal here
 let STAGE = null, standKey = null, standOpen = false;
+function guard(fn, fallback) {  // a stage is progressive enhancement: any error drops to the generic view
+  try { return fn(); } catch (err) { if (STAGE) { STAGE = null; console.warn("stage off:", err); } return fallback; }
+}
 function svgEl(tag, attrs, text) {
   const n = document.createElementNS(SVG_NS, tag);
   for (const [k, v] of Object.entries(attrs || {})) n.setAttribute(k, String(v));
@@ -1080,8 +1112,8 @@ function meter(frac, color) {
   m.append(i);
   return m;
 }
-function gauge(label, v, max, danger, color) {
-  const g = el("span", "gauge" + (danger && max > 0 && v / max >= 0.67 ? " hot" : ""));
+function gauge(label, v, max, hot, color) {  // red (`hot`) only for a broken limit or a loss
+  const g = el("span", "gauge" + (hot ? " hot" : ""));
   g.append(el("span", "k", label));
   if (max > 0 && max <= 12) {
     const segs = el("span", "segs");
@@ -1089,12 +1121,12 @@ function gauge(label, v, max, danger, color) {
     for (let i = 0; i < max; i++) segs.append(el("i", i < v ? "on" : ""));
     g.append(segs);
   } else if (max > 0) g.append(meter(v / max, color));
-  g.append(el("b", "num", `${fmtNum(v)}/${fmtNum(max)}`));
+  g.append(el("b", "num", `${fmtNum(v)}/${fmtNum(max)}` + (v > max ? " ▶" : "")));
   return g;
 }
 function signedBar(v, max) {  // centred when values can be negative
   const bar = el("div", "zbar"), fill = el("i"), pct = max > 0 ? Math.abs(v) / max * 50 : 0;
-  fill.style.left = (v >= 0 ? 50 : 50 - pct) + "%"; fill.style.width = Math.max(pct, 0.6) + "%";
+  fill.style.left = (v >= 0 ? 50 : 50 - pct) + "%"; fill.style.width = (v ? Math.max(pct, 0.6) : 0) + "%";
   fill.style.background = v >= 0 ? "var(--pos)" : "var(--neg)";
   bar.append(fill);
   return bar;
@@ -1106,15 +1138,22 @@ function bline(label, v, max, prefix) {
 }
 const maxAbs = vals => { let m = 1e-9; for (const v of vals) if (typeof v === "number" && Math.abs(v) > m) m = Math.abs(v); return m; };
 const lastOf = (beats, kind) => beats.filter(e => e.kind === kind).pop();
+const margin = rows => rows.length < 2 ? "" : rows[1].rank === 1 ? `tied with ${rows.filter(r => r.rank === 1).slice(1).map(r => r.seat).join(", ")}`
+  : `+${fmtNum(rows[0].v - rows[1].v)} ahead of ${rows[1].seat}`;
 
+// Each stage claims a trial by its contract name or by a full, unambiguous event signature only.
 const FIGGIE = {
-  title: "Trading floor · order book",
-  test: evs => evs.some(e => (e.kind === "book" && isObj(dd(e).bids)) || (e.kind === "trade" && has(SUIT, dd(e).suit))),
+  id: "figgie", title: "Trading floor · order book",
+  test: evs => evs.some(e => e.kind === "table.open" && typeof dd(e).pot === "number")
+    && evs.some(e => ((e.kind === "trade" || e.kind === "quote") && has(SUIT, dd(e).suit)) || (e.kind === "round.settled" && has(SUIT, dd(e).goal_suit))),
   beat: e => e.kind === "quote" || e.kind === "trade" || e.kind === "round.settled",
-  init: () => ({book: {bids: {}, offers: {}}, last: {}, flow: {}, net: {}, hands: {}, cash: {}, trades: 0, pot: null, settled: null}),
+  init: () => ({book: {bids: {}, offers: {}}, last: {}, flow: {}, net: {}, hands: {}, cash: {}, trades: 0, pot: null, settled: null, round: null}),
   apply(st, e, d) {
-    if (e.kind === "table.open") st.pot = d.pot;
-    else if (/hand/.test(e.kind) && isObj(d.hand) && e.seat) { st.hands[e.seat] = d.hand; if (typeof d.cash === "number") st.cash[e.seat] = d.cash; }
+    if (e.kind === "table.open") {
+      if (d.round !== st.round) Object.assign(st, FIGGIE.init(), {round: d.round});  // a new deal: last round's hands are gone
+      st.pot = d.pot;
+      if (isObj(d.bids) && isObj(d.offers)) st.book = {bids: {...d.bids}, offers: {...d.offers}};
+    } else if (/hand/.test(e.kind) && isObj(d.hand) && e.seat) { st.hands[e.seat] = d.hand; if (typeof d.cash === "number") st.cash[e.seat] = d.cash; }
     else if (e.kind === "book") st.book = {bids: {...(isObj(d.bids) ? d.bids : {})}, offers: {...(isObj(d.offers) ? d.offers : {})}};
     else if (e.kind === "quote" && has(SUIT, d.suit)) {
       if (d.kind === "bid" || d.kind === "offer") st.book[d.kind + "s"][d.suit] = [d.seat, d.price];
@@ -1126,6 +1165,7 @@ const FIGGIE = {
       st.book = {bids: {}, offers: {}};  // a trade clears every standing quote
     } else if (e.kind === "round.settled") { st.settled = d; if (isObj(d.hands)) Object.assign(st.hands, d.hands); }
   },
+  ranked: st => st.settled && isObj(st.settled.pnl) ? Object.entries(st.settled.pnl).sort((a, b) => b[1] - a[1]) : [],
   render(st, beats) {
     const box = el("div"), tape = lastOf(beats, "trade"), quote = lastOf(beats, "quote");
     if (tape) {
@@ -1133,26 +1173,11 @@ const FIGGIE = {
       f.append(seatTag(d.buyer), document.createTextNode(" bought "), suitEl(d.suit), document.createTextNode(` @ $${fmtNum(d.price)} from `), seatTag(d.seller));
       box.append(f);
     }
-    if (st.settled) box.append(el("div", "flash", `Round settled · goal suit ${SUIT[st.settled.goal_suit] || ""} ${st.settled.goal_suit} (${st.settled.goal_suit_count} cards) · majority bonus → ${(st.settled.majority_winners || []).join(", ") || "none"}`));
-    const grid = el("div", "stage-grid"), ladder = el("div", "ladder"), hd = el("div", "lrow hd");
-    hd.append(el("span", "", "suit"), el("span", "", "best bid"), el("span", "", "best ask"), el("span", "", "last"));
-    ladder.append(hd);
-    for (const s of Object.keys(SUIT)) {
-      const hit = (tape && dd(tape).suit === s) || (quote && dd(quote).suit === s);
-      const row = el("div", "lrow" + (hit ? " hit" : "")), name = el("span", "lsuit");
-      name.append(suitEl(s), el("span", "", s));
-      if (st.settled && st.settled.goal_suit === s) name.append(el("span", "pill good", "★ goal"));
-      row.append(name);
-      for (const side of ["bids", "offers"]) {
-        const q = st.book[side][s], c = el("span", "quote " + side);
-        if (isPair(q)) c.append(seatTag(q[0]), el("b", "num", "$" + fmtNum(q[1]))); else c.append(el("span", "dim", "—"));
-        row.append(c);
-      }
-      row.append(el("span", "num last", st.last[s] === undefined ? "—" : "$" + fmtNum(st.last[s])));
-      ladder.append(row);
-    }
-    ladder.append(el("div", "legend-row", `pot $${fmtNum(st.pot ?? 0)} · ${st.trades} trade${st.trades === 1 ? "" : "s"}`));
-    const cards = el("div", "seat-cards"), pnl = st.settled && isObj(st.settled.pnl) ? st.settled.pnl : null;
+    const s0 = st.settled;
+    if (s0) box.append(el("div", "flash", `Round settled · goal suit ${SUIT[s0.goal_suit] || ""} ${s0.goal_suit} (${s0.goal_suit_count} cards) · majority bonus → ${listOf(s0.majority_winners).join(", ") || "none"}`));
+    const grid = el("div", "stage-grid"), quiet = !Object.keys(st.book.bids).length && !Object.keys(st.book.offers).length;
+    grid.append(s0 && quiet ? this.settlement(st) : this.ladder(st, tape, quote));
+    const cards = el("div", "seat-cards" + (SEATS.length === 4 ? " two" : "")), pnl = s0 && isObj(s0.pnl) ? s0.pnl : null;
     const top = maxAbs(pnl ? Object.values(pnl) : Object.values(st.flow));
     for (const s of SEATS) {
       const c = el("div", "scard" + (s === LENS_SEAT ? " me" : "") + (tape && [dd(tape).buyer, dd(tape).seller].includes(s) ? " hit" : ""));
@@ -1167,16 +1192,54 @@ const FIGGIE = {
       c.append(head, hold, pnl ? bline("P&L", pnl[s] || 0, top, "$") : bline("trade cash", st.flow[s] || 0, top, "$"));
       cards.append(c);
     }
-    grid.append(ladder, cards);
+    grid.append(cards);
     box.append(grid);
     return box;
   },
+  ladder(st, tape, quote) {
+    const ladder = el("div", "ladder"), hd = el("div", "lrow hd");
+    hd.append(el("span", "", "suit"), el("span", "", "best bid"), el("span", "", "best ask"), el("span", "", "last"));
+    ladder.append(hd);
+    for (const s of Object.keys(SUIT)) {
+      const hit = (tape && dd(tape).suit === s) || (quote && dd(quote).suit === s);
+      const row = el("div", "lrow" + (hit ? " hit" : "")), name = el("span", "lsuit");
+      name.append(suitEl(s), el("span", "", s));
+      row.append(name);
+      for (const side of ["bids", "offers"]) {
+        const q = st.book[side][s], c = el("span", "quote " + side);
+        if (isPair(q)) c.append(seatTag(q[0]), el("b", "num", "$" + fmtNum(q[1]))); else c.append(el("span", "dim", "—"));
+        row.append(c);
+      }
+      row.append(el("span", "num last", st.last[s] === undefined ? "—" : "$" + fmtNum(st.last[s])));
+      ladder.append(row);
+    }
+    ladder.append(el("div", "legend-row", `pot $${fmtNum(st.pot ?? 0)} · ${st.trades} trade${st.trades === 1 ? "" : "s"}`));
+    return ladder;
+  },
+  settlement(st) {  // the round is over and the book is empty: what each suit was worth, not rows of dashes
+    const s0 = st.settled, deck = isObj(s0.deck_counts) ? s0.deck_counts : {}, box = el("div");
+    box.append(el("div", "block-h", "settlement"), table(["suit", "in deck", "last trade", ""], Object.keys(SUIT).map(s => {
+      const name = el("span", "lsuit");
+      name.append(suitEl(s), el("span", "", s));
+      return [name, deck[s] ?? "—", st.last[s] === undefined ? "—" : "$" + fmtNum(st.last[s]), s === s0.goal_suit ? el("span", "pill good", "★ goal") : ""];
+    })));
+    const r = this.ranked(st);
+    if (r.length) box.append(el("div", "legend-row", `pot $${fmtNum(st.pot ?? 0)} · ${st.trades} trades · best ${r[0][0]} ${signed(r[0][1])}`));
+    return box;
+  },
+  chart() {  // one line per suit: a $95 club never shares a sawtooth with an $8 spade
+    const lines = Object.keys(SUIT).map(s => ({name: SUIT[s] + " " + s, color: SUIT_C[s], arr: CHAPS.map(c => {
+      const t = c.events.filter(e => e.kind === "trade" && dd(e).suit === s).pop();
+      return t ? dd(t).price : null;
+    })})).filter(l => l.arr.some(v => v !== null));
+    return lines.length ? {title: "Trade price by suit", lines} : null;
+  },
   banner(st) {
-    const pnl = st.settled && isObj(st.settled.pnl) ? Object.entries(st.settled.pnl).sort((a, b) => b[1] - a[1]) : [];
+    const pnl = this.ranked(st);
     if (!pnl.length) return null;
-    const g = st.settled.goal_suit;
+    const g = st.settled.goal_suit, gap = pnl.length > 1 ? `+$${fmtNum(pnl[0][1] - pnl[1][1])} ahead of ${pnl[1][0]} · ` : "";
     return {title: `FIGGIE · ${pnl[0][0]} ${signed(pnl[0][1])}`, tone: "good",
-      sub: `Goal suit ${SUIT[g] || ""} ${g} · ${st.trades} trades · majority bonus → ${(st.settled.majority_winners || []).join(", ") || "none"}`};
+      sub: `${gap}goal suit ${SUIT[g] || ""} ${g} · ${st.trades} trades · majority bonus → ${listOf(st.settled.majority_winners).join(", ") || "none"}`};
   },
   kpis(st) {
     const out = [];
@@ -1188,8 +1251,9 @@ const FIGGIE = {
 };
 
 const MAFIA = {
-  title: "Town circle",
-  test: evs => evs.some(e => e.kind === "phase.next" || (e.kind === "table.open" && Array.isArray(dd(e).alive) && has(dd(e), "phase"))),
+  id: "mafia", title: "Town circle",
+  test: evs => evs.some(e => e.kind === "table.open" && Array.isArray(dd(e).alive) && typeof dd(e).phase === "string")
+    && evs.some(e => e.kind === "dawn" || e.kind === "votes"),
   beat: e => ["dawn", "votes", "phase.next", "game.over", "board.post", "investigation", "mafia.target"].includes(e.kind),
   init: () => ({alive: new Set(SEATS), dead: {}, roles: {}, phase: "night", day: 1, tally: null, votes: null, said: {}, checks: {}, target: null, over: null, news: ""}),
   apply(st, e, d) {
@@ -1201,7 +1265,7 @@ const MAFIA = {
       if (d.phase === "night") { st.tally = null; st.votes = null; st.said = {}; st.target = null; }
     } else if (e.kind === "private.role" && e.seat) {
       st.roles[e.seat] = d.role;
-      for (const p of Array.isArray(d.partners) ? d.partners : []) st.roles[p] = d.role;
+      for (const p of listOf(d.partners)) st.roles[p] = d.role;
     } else if (e.kind === "dawn") { st.phase = "debate"; st.day = d.day || st.day; st.news = d.message || ""; out(d.died, "night kill", d.role); }
     else if (e.kind === "board.post") st.said[e.seat || d.seat] = String(d.content || "");
     else if (e.kind === "votes") {
@@ -1231,11 +1295,10 @@ const MAFIA = {
     const mafia = alive.filter(s => known(s) === "mafia").length, town = alive.filter(s => known(s) && known(s) !== "mafia").length;
     mid.append(el("div", "dim", `${alive.length} alive` + (mafia + town ? ` · known: ${mafia} mafia, ${town} town` : "")));
     ring.append(mid);
-    ring.classList.toggle("dense", SEATS.length > 12);
     SEATS.forEach((s, i) => {
       const a = -Math.PI / 2 + 2 * Math.PI * i / SEATS.length, dead = !st.alive.has(s);
       const c = el("div", "mcard" + (dead ? " dead" : "") + (hit.has(s) ? " hit" : "")), top = el("div", "top");
-      c.style.left = (50 + 41 * Math.cos(a)) + "%"; c.style.top = (50 + 41 * Math.sin(a)) + "%";
+      c.style.left = (50 + 38 * Math.cos(a)) + "%"; c.style.top = (50 + 40 * Math.sin(a)) + "%";
       top.append(el("span", "life", dead ? "✕" : "●"), seatTag(s));
       top.append(el("span", "role " + (known(s) || ""), known(s) || "?"));
       c.append(top);
@@ -1254,7 +1317,7 @@ const MAFIA = {
     const w = String(st.over.winner);
     return {title: w === "draw" ? "DRAW" : `${w.toUpperCase()} WON · Day ${st.over.day ?? st.day}`, tone: w === "mafia" ? "bad" : "good", sub: human(st.over.cause || "")};
   },
-  kpis(st) {
+  kpis() {
     const lm = MM.m.living_mafia, lt = MM.m.living_town;
     if (typeof lm !== "number" || typeof lt !== "number") return [];
     const g = el("span", "gauge"), v = el("span", "versus"), m = el("i"), t = el("i");
@@ -1266,9 +1329,9 @@ const MAFIA = {
 };
 
 const PANDEMIC = {
-  title: "Disease network",
+  id: "pandemic", title: "Disease network",
   covers: /^cures/,  // its strain-coloured cure track replaces the generic `cures_found 0/3` gauge
-  test: evs => evs.some(e => e.kind === "pandemic.open" || (e.kind === "round.end" && isObj(dd(e).positions) && isObj(dd(e).cubes))),
+  test: evs => evs.some(e => e.kind === "pandemic.open" && isObj(dd(e).positions) && Array.isArray(dd(e).links)),
   beat: e => ["infect", "outbreak", "round.end", "game.over", "auto.clear"].includes(e.kind) || (e.kind === "draw" && dd(e).epidemic === true)
     || (e.kind === "action" && typeof dd(e).seat === "string" && typeof dd(e).kind === "string" && dd(e).kind !== "pass"),
   init: () => ({cubes: {}, pos: {}, labs: [], cured: [], outbreaks: 0, limit: 6, rate: null, round: 1, maxRounds: null, links: [], roles: {}, burst: new Set(), hand: null, deck: null, over: null}),
@@ -1280,7 +1343,7 @@ const PANDEMIC = {
       st.pos = {...d.positions}; st.labs = Array.isArray(d.labs) ? [...d.labs] : st.labs; st.cured = Array.isArray(d.cured) ? [...d.cured] : st.cured;
       st.outbreaks = d.outbreaks ?? st.outbreaks; st.limit = d.outbreak_limit ?? st.limit; st.rate = d.infection_rate ?? st.rate;
       st.round = d.round ?? st.round; st.maxRounds = d.max_rounds ?? st.maxRounds; st.deck = d.player_deck ?? st.deck;
-      if (Array.isArray(d.links)) st.links = d.links;
+      if (Array.isArray(d.links)) st.links = d.links.filter(l => Array.isArray(l) && l.length === 2);
       if (isObj(d.roles)) st.roles = d.roles;
       if (e.kind === "game.over") st.over = d;
     } else if (e.kind === "action" && typeof d.seat === "string" && typeof d.kind === "string") {
@@ -1300,10 +1363,10 @@ const PANDEMIC = {
     const box = el("div"), obs = beats.filter(e => e.kind === "outbreak").map(e => dd(e).city), inf = beats.filter(e => e.kind === "infect");
     const act = lastOf(beats, "action"), epi = beats.some(e => e.kind === "draw");
     if (st.over) box.append(el("div", "flash " + (st.over.team_won ? "good" : "bad"), st.over.team_won ? "🏆 All strains cured: the team wins" : "☠ " + human(st.over.reason || "the world was lost")));
-    else if (obs.length) box.append(el("div", "flash bad", `💥 Outbreak: ${obs.map(human).join(" → ")} · ${st.outbreaks}/${st.limit}`));
+    else if (obs.length) box.append(el("div", "flash bad", `💥 Outbreak: ${obs.map(cityName).join(" → ")} · ${st.outbreaks}/${st.limit}`));
     else if (epi) box.append(el("div", "flash bad", "⚠ Epidemic: the infection rate rises"));
-    else if (inf.length) box.append(el("div", "flash", inf.map(e => `+${dd(e).cubes} ${dd(e).strain} → ${human(dd(e).city)}`).join(" · ")));
-    else if (act) { const d = dd(act); box.append(el("div", "flash", `${d.seat} (${d.role || "?"}) ${d.kind.replace("_", " ")} ${human(d.city || d.strain || d.at || "")}`.trim())); }
+    else if (inf.length) box.append(el("div", "flash", inf.map(e => `+${dd(e).cubes} ${dd(e).strain} → ${cityName(dd(e).city)}`).join(" · ")));
+    else if (act) { const d = dd(act); box.append(el("div", "flash", `${d.seat} (${d.role || "?"}) ${d.kind.replace("_", " ")} ${d.city || d.at ? cityName(d.city || d.at) : d.strain || ""}`.trim())); }
     const k = el("div", "kpis");
     for (const s of Object.keys(STRAIN)) {
       const done = st.cured.includes(s), p = el("span", "cure" + (done ? " done" : ""));
@@ -1311,19 +1374,19 @@ const PANDEMIC = {
       p.append(el("i"), document.createTextNode(s + (done ? " ✓ cured" : " · uncured")));
       k.append(p);
     }
-    k.append(gauge("outbreaks", st.outbreaks, st.limit, true));
+    k.append(gauge("outbreaks", st.outbreaks, st.limit, st.outbreaks >= st.limit));
     if (st.rate !== null) k.append(tile("infection rate", st.rate));
     k.append(tile("round", st.round + (st.maxRounds ? "/" + st.maxRounds : "")));
     if (st.deck !== null) k.append(tile("player deck", st.deck));
     box.append(k, this.map(st, obs, inf));
     const leg = el("div", "legend-row");
-    for (const s of SEATS) { const it = el("span"); it.append(seatTag(s), document.createTextNode(`${st.roles[s] || ""} @ ${human(st.pos[s] || "?")}`)); leg.append(it); }
-    leg.append(el("span", "dim", "+ research station · ■ disease cubes (1–3) · dashed: links between regions"));
+    for (const s of SEATS) { const it = el("span"); it.append(seatTag(s), document.createTextNode(`${st.roles[s] || ""} @ ${cityName(st.pos[s] || "?")}`)); leg.append(it); }
+    leg.append(el("span", "dim", "ring: ○ clean · amber 1–2 cubes · red 3 · + research station · dashed: links between regions"));
     box.append(leg);
     if (st.hand) {
       const h = el("div", "legend-row");
       h.append(el("b", "", "your hand:"));
-      for (const c of st.hand) { const x = el("span", "card", human(c)); x.style.setProperty("--c", STRAIN[(CITY[c] || [])[0]] || "var(--line)"); h.append(x); }
+      for (const c of st.hand) { const x = el("span", "card", cityName(c)); x.style.setProperty("--c", STRAIN[(CITY[c] || [])[0]] || "var(--line)"); h.append(x); }
       box.append(h);
     }
     return box;
@@ -1331,34 +1394,34 @@ const PANDEMIC = {
   map(st, obs, inf) {
     const names = [...new Set([...Object.keys(CITY), ...Object.keys(st.cubes), ...Object.values(st.pos), ...st.links.flat()])];
     const at = {}, region = c => (CITY[c] || [])[0];
-    names.forEach((c, i) => { at[c] = CITY[c] ? [CITY[c][1], CITY[c][2]] : [40 + (i % 12) * 60, 322]; });
-    const svg = svgEl("svg", {viewBox: "0 0 760 340", class: "map", role: "img"});
+    names.forEach((c, i) => { at[c] = CITY[c] ? [CITY[c][1], CITY[c][2]] : [40 + (i % 12) * 60, 352]; });
+    const svg = svgEl("svg", {viewBox: "0 0 760 370", class: "map", role: "img"});
     svg.append(svgEl("title", {}, "Disease network: cities, cubes, stations and specialists"));
-    for (const [s, color] of Object.entries(STRAIN)) {
+    for (const [a, b] of st.links) if (at[a] && at[b]) svg.append(svgEl("line", {x1: at[a][0], y1: at[a][1], x2: at[b][0], y2: at[b][1], class: "edge" + (region(a) !== region(b) ? " x" : "")}));
+    for (const [s, color] of Object.entries(STRAIN)) {  // padded, separate region panels under the cities
       const pts = names.filter(c => region(c) === s).map(c => at[c]);
       if (!pts.length) continue;
-      const cx = pts.reduce((a, p) => a + p[0], 0) / pts.length, cy = pts.reduce((a, p) => a + p[1], 0) / pts.length;
-      const rx = Math.max(...pts.map(p => Math.abs(p[0] - cx))) + 48, ry = Math.max(...pts.map(p => Math.abs(p[1] - cy))) + 34;
-      svg.append(svgEl("ellipse", {cx, cy, rx, ry, fill: color, "fill-opacity": 0.06, stroke: color, "stroke-opacity": 0.25}));
+      const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]), x = Math.min(...xs) - 62, y = Math.min(...ys) - 38;
+      svg.append(svgEl("rect", {x, y, width: Math.max(...xs) + 62 - x, height: Math.max(...ys) + 40 - y, rx: 18, fill: color, "fill-opacity": 0.05, stroke: color, "stroke-opacity": 0.3}));
     }
-    for (const [a, b] of st.links) if (at[a] && at[b]) svg.append(svgEl("line", {x1: at[a][0], y1: at[a][1], x2: at[b][0], y2: at[b][1], class: "edge" + (region(a) !== region(b) ? " x" : "")}));
     for (const c of names) {
       const [x, y] = at[c], home = STRAIN[region(c)] || "#64748b", cubes = st.cubes[c] || {};
-      const g = svgEl("g", {}), hot = Object.values(cubes).some(n => n >= 3);
-      g.append(svgEl("title", {}, `${human(c)}: ` + (Object.entries(cubes).filter(([, n]) => n).map(([s, n]) => `${n} ${s}`).join(", ") || "clean")));
-      if (obs.includes(c)) g.append(svgEl("circle", {cx: x, cy: y, r: 25, class: "ob"}));
-      for (const e of inf) if (dd(e).city === c) g.append(svgEl("circle", {cx: x, cy: y, r: 21, class: "inf", stroke: STRAIN[dd(e).strain] || home}));
-      g.append(svgEl("circle", {cx: x, cy: y, r: 14, fill: home, "fill-opacity": 0.22, stroke: hot ? "#ef4444" : home, "stroke-width": hot ? 3.5 : 2}));
-      g.append(svgEl("text", {x, y: y + 29, "text-anchor": "middle"}, human(c)));
+      const g = svgEl("g", {}), most = Math.max(0, ...Object.values(cubes).filter(n => typeof n === "number"));
+      const ringC = most >= 3 ? "#ef4444" : most > 0 ? "#f59e0b" : "#64748b";  // severity, never a strain colour
+      g.append(svgEl("title", {}, `${cityName(c)}: ` + (Object.entries(cubes).filter(([, n]) => n).map(([s, n]) => `${n} ${s}`).join(", ") || "clean")));
+      if (obs.includes(c)) g.append(svgEl("circle", {cx: x, cy: y, r: 22, class: "ob"}));
+      for (const e of inf) if (dd(e).city === c) g.append(svgEl("circle", {cx: x, cy: y, r: 19, class: "inf", stroke: STRAIN[dd(e).strain] || home}));
+      g.append(svgEl("circle", {cx: x, cy: y, r: 14, fill: home, "fill-opacity": 0.2, stroke: ringC, "stroke-width": most >= 3 ? 3.5 : 2.2}));
+      g.append(svgEl("text", {x, y: y + 29, "text-anchor": "middle"}, cityName(c)));
       const list = Object.entries(cubes).flatMap(([s, n]) => Array(Math.max(0, Math.min(3, n))).fill(s));
       list.forEach((s, i) => g.append(svgEl("rect", {x: x - list.length * 5 + i * 10, y: y - 30, width: 8, height: 8, rx: 1.5, fill: STRAIN[s] || "#888", stroke: "#0008"})));
       if (st.labs.includes(c)) {
         const lab = svgEl("g", {class: "lab"});
-        lab.append(svgEl("rect", {x: x - 24, y: y - 20, width: 13, height: 13, rx: 3, fill: "#f8fafc", stroke: "#0f172a"}), svgEl("text", {x: x - 17.5, y: y - 9.5, "text-anchor": "middle"}, "+"));
+        lab.append(svgEl("rect", {x: x - 31, y: y - 37, width: 13, height: 13, rx: 3, fill: "#f8fafc", stroke: "#0f172a"}), svgEl("text", {x: x - 24.5, y: y - 26.5, "text-anchor": "middle"}, "+"));
         g.append(lab);
       }
       SEATS.filter(s => st.pos[s] === c).forEach((s, i) => {
-        const p = svgEl("g", {class: "pawn"}), px = x + 20 + i * 13, py = y + 6 - (i % 2) * 12;
+        const [dx, dy] = PAWN_AT[i % 4], p = svgEl("g", {class: "pawn"}), px = x + dx + (i >= 4 ? 6 : 0), py = y + dy;
         p.append(svgEl("title", {}, `${s} · ${st.roles[s] || "specialist"}`), svgEl("circle", {cx: px, cy: py, r: 8, fill: seatColor(s), stroke: "#0f172a", "stroke-width": 1.5}),
           svgEl("text", {x: px, y: py + 3.2, "text-anchor": "middle"}, String(st.roles[s] || s).charAt(0).toUpperCase()));
         g.append(p);
@@ -1383,8 +1446,9 @@ const PANDEMIC = {
 };
 
 const PIT = {
-  title: "Open-outcry trading floor",
-  test: evs => evs.some(e => e.kind === "floor.open" && Array.isArray(dd(e).commodities)),
+  id: "pit", title: "Open-outcry trading floor",
+  test: evs => evs.some(e => e.kind === "floor.open" && Array.isArray(dd(e).commodities))
+    && evs.some(e => (e.kind === "shout" && typeof dd(e).count === "number") || (e.kind === "bell" && typeof dd(e).commodity === "string")),
   beat: e => ["shout", "cancel", "trade", "bell", "floor.close"].includes(e.kind),
   init: () => ({comms: [], each: 9, open: {}, done: {}, hand: null, bell: null, closed: false, trades: 0}),
   apply(st, e, d) {
@@ -1397,10 +1461,10 @@ const PIT = {
     else if (e.kind === "floor.close") st.closed = true;
   },
   render(st, beats) {
-    const box = el("div"), tr = lastOf(beats, "trade"), hit = new Set(beats.flatMap(e => [dd(e).seat, ...(Array.isArray(dd(e).seats) ? dd(e).seats : [])]));
+    const box = el("div"), tr = lastOf(beats, "trade"), hit = new Set(beats.flatMap(e => [dd(e).seat, ...listOf(dd(e).seats)]));
     if (st.bell) box.append(el("div", "flash good", `🔔 ${st.bell.seat} cornered ${st.bell.commodity}!`));
     else if (st.closed) box.append(el("div", "flash", "Floor closed · no corner"));
-    else if (tr) {
+    else if (tr && listOf(dd(tr).seats).length === 2) {
       const d = dd(tr), f = el("div", "flash good");
       f.append(seatTag(d.seats[0]), document.createTextNode(" ⇄ "), seatTag(d.seats[1]), document.createTextNode(` · traded ${d.count} card${d.count === 1 ? "" : "s"}`));
       box.append(f);
@@ -1408,7 +1472,7 @@ const PIT = {
     const booths = el("div", "booths");
     for (const s of SEATS) {
       const b = el("div", "booth" + (s === LENS_SEAT ? " me" : "") + (hit.has(s) ? " hit" : "")), n = st.open[s];
-      b.append(seatTag(s), n === undefined ? el("span", "shout quiet", st.closed ? "—" : "listening") : el("span", "shout", `“${n}!”`));
+      b.append(seatTag(s), n === undefined || st.closed ? el("span", "shout quiet", st.closed ? "closed" : "listening") : el("span", "shout", `“${n}!”`));
       b.append(el("span", "dim", `⇄ ${st.done[s] || 0} trade${st.done[s] === 1 ? "" : "s"}`));
       booths.append(b);
     }
@@ -1418,18 +1482,13 @@ const PIT = {
       for (const [c, n] of Object.entries(st.hand).sort((a, b) => b[1] - a[1])) hb.append(el("span", "", c), meter(n / st.each, n >= st.each ? "var(--pos)" : "var(--accent)"), el("b", "num", `${n}/${st.each}`));
       box.append(el("div", "block-h", "your hand · race to " + st.each + " of one commodity"), hb);
     }
-    const best = MM.stand.get("best_suit");
-    if (st.closed && best) {
-      const hb = el("div", "handbars");
-      for (const r of best) hb.append(seatTag(r.seat), meter(r.v / st.each, r.v >= st.each ? "var(--pos)" : "var(--accent)"), el("b", "num", `${fmtNum(r.v)}/${st.each}`));
-      box.append(el("div", "block-h", "final standings · best commodity"), hb);
-    }
     return box;
   },
   banner(st) {
     if (st.bell) return {title: `PIT · ${st.bell.seat} Cornered ${human(st.bell.commodity)}`, tone: "good"};
     const best = MM.stand.get("best_suit");
-    return st.closed && best ? {title: `Floor Closed · Best ${best[0].seat} ${fmtNum(best[0].v)}/${st.each}`, tone: "warn"} : null;
+    return st.closed && best ? {title: `No corner · best ${best[0].seat} ${fmtNum(best[0].v)}/${st.each}`, tone: "warn",
+      sub: `${best[0].seat} finished ${fmtNum(st.each - best[0].v)} card${st.each - best[0].v === 1 ? "" : "s"} short · ${st.trades} trades`} : null;
   },
   kpis(st) {
     const best = MM.stand.get("best_suit"), out = [];
@@ -1440,22 +1499,27 @@ const PIT = {
 };
 const STAGES = [FIGGIE, MAFIA, PANDEMIC, PIT];
 
+function pickStage() {  // a name or a full signature claims the trial; a dry run that throws gives it up
+  const name = contractName().toLowerCase();
+  STAGE = STAGES.find(st => st.id === name || guard(() => st.test(TR.events), false)) || null;
+  if (STAGE) guard(() => { const fin = stageState(Infinity); STAGE.render(fin, []); for (const f of ["banner", "kpis"]) STAGE[f](fin); }, null);
+  return STAGE;
+}
 function stageState(upto) {
   const st = STAGE.init();
   for (const e of TR.events) { if (e.seq > upto) break; STAGE.apply(st, e, dd(e)); }
   return st;
 }
 function renderStage() {
-  const box = $("stage");
-  box.hidden = !STAGE;
-  if (!STAGE) return;
-  const ch = activeTick === null ? null : CHAPS[activeTick];
-  const upto = ch ? ch.events[ch.events.length - 1].seq : Infinity, beats = ch ? ch.events.filter(STAGE.beat) : [];
+  const box = $("stage"), ch = activeTick === null ? null : CHAPS[activeTick];
+  const upto = ch ? ch.events[ch.events.length - 1].seq : Infinity, beats = ch && STAGE ? ch.events.filter(e => guard(() => STAGE.beat(e), false)) : [];
+  const board = STAGE ? guard(() => STAGE.render(stageState(upto), beats), null) : null;
+  box.hidden = !board;
+  if (!board) return STAGE === null && $("hero").dataset.stage === "1" ? renderHero() : undefined;  // a stage gave up: redraw generic
   const head = el("div", "stage-h");
   head.append(el("span", "block-h inline", STAGE.title), el("span", "pill", ch ? ch.label : "final state"));
-  if (LENS_SEAT) head.append(el("span", "pill dim", `what ${LENS_SEAT} could see`));
-  else head.append(el("span", "pill dim", "public: private hands and roles stay hidden"));
-  box.replaceChildren(head, STAGE.render(stageState(upto), beats));
+  head.append(el("span", "pill dim", LENS_SEAT ? `what ${LENS_SEAT} could see` : "public: private hands and roles stay hidden"));
+  box.replaceChildren(head, board);
 }
 
 // ------------------------------------------------------------------ result hero
@@ -1463,37 +1527,69 @@ function contractName() {
   const s = TR.events.find(e => e.kind === "trial.start");
   return String((s && dd(s).contract) || String(D.job_id).replace(/^\d{8}-\d{6}-\d{6}-/, "") || "trial");
 }
+const isFlags = rows => rows.every(r => r.v === 0 || r.v === 1);
+const leadRank = k => { const parts = k.split("_"), i = LEAD.findIndex(w => parts.includes(w)); return i < 0 ? LEAD.length : i; };
+// Standings tabs: real numbers before 0/1 flags, named scores (pnl, score, ...) first: never `survived` over `score`.
+const groupOrder = () => [...MM.stand.keys()].sort((a, b) => (isFlags(MM.stand.get(a)) - isFlags(MM.stand.get(b))) || (leadRank(a) - leadRank(b)));
+function leadGroup() {  // a leader is claimed only on a named score: `errors` may be lower-is-better
+  const k = groupOrder().find(g => leadRank(g) < LEAD.length && !isFlags(MM.stand.get(g)));
+  return k ? [k, MM.stand.get(k)] : null;
+}
+function verdict() {  // the trial's last word (its final event) or its sealed metrics: never an earlier `winner`
+  const fin = [...TR.events].reverse().find(e => e.kind !== "trial.end" && e.kind !== "tick"), d = dd(fin);
+  if (typeof d.winner === "string" && d.winner) return {title: d.winner === "draw" ? "DRAW" : d.winner.toUpperCase() + " WON", tone: "good", why: d.cause || d.reason};
+  if (typeof d.team_won === "boolean") return {title: d.team_won ? "TEAM WON" : "TEAM LOST", tone: d.team_won ? "good" : "bad", why: d.reason || d.cause};
+  const won = MM.order.filter(k => /_won$/.test(k) && (MM.m[k] === 1 || MM.m[k] === true));
+  if (won.length === 1) return {title: won[0].slice(0, -4).toUpperCase() + " WON", tone: "good"};
+  return MM.m.team_won === 0 || MM.m.team_won === false ? {title: "TEAM LOST", tone: "bad"} : null;
+}
+function resolution() {  // a market's 0/1 truth and its closing probability: `RESOLVED YES · Final 77.7%`
+  const k = MM.order.find(x => TRUTH_RE.test(x)), v = k === undefined ? undefined : MM.m[k];
+  const yes = v === 1 || v === true || /^yes$/i.test(v), no = v === 0 || v === false || /^no$/i.test(v);
+  const pk = MM.order.find(x => /^final_(price|prob)/.test(x) && typeof MM.m[x] === "number" && MM.m[x] >= 0 && MM.m[x] <= 1);
+  return yes || no ? {yes, price: pk === undefined ? null : MM.m[pk]} : null;
+}
 function outcomeBanner(status, fin) {
   const o = TR.outcome || {}, reason = o.reason || "";
   if (status === "error") return {title: `ERROR · ${o.fault || "unknown"} fault`, sub: reason, tone: "bad"};
   if (status !== "completed") return {title: status.toUpperCase(), sub: reason, tone: "warn"};
-  const own = fin && STAGE.banner ? STAGE.banner(fin) : null;
+  const own = fin && STAGE ? guard(() => STAGE.banner(fin), null) : null;
   if (own) return {sub: reason, ...own};
-  const end = [...TR.events].reverse().find(e => typeof dd(e).winner === "string" || typeof dd(e).team_won === "boolean");
-  if (end && typeof dd(end).winner === "string") return {title: `${dd(end).winner.toUpperCase()} WON`, sub: reason || human(dd(end).cause || ""), tone: "good"};
-  if (end) return {title: dd(end).team_won ? "TEAM WON" : "TEAM LOST", sub: reason || dd(end).reason || "", tone: dd(end).team_won ? "good" : "bad"};
-  const first = [...MM.stand][0];
-  if (first && first[1].length) return {title: `${contractName().toUpperCase()} · ${first[1][0].seat} ${signed(first[1][0].v)}`, sub: reason || `leads on ${first[0]}`, tone: "good"};
-  return {title: "COMPLETED", sub: reason, tone: "good"};
-}
-function boundGauges() {  // a metric with a `max_<x>` / `<x>_limit` bound in the events: `outbreaks 6/6`
-  const lim = {}, stem = k => k.split("_")[0].replace(/s$/, "");
-  for (const e of TR.events) for (const [k, v] of Object.entries(dd(e))) {
-    const m = typeof v === "number" ? /^max_(.+)$/.exec(k) || /^(.+)_limit$/.exec(k) : null;
-    if (m) lim[stem(m[1])] = v;
+  const v = verdict(), res = resolution(), lead = leadGroup(), rows = lead ? lead[1] : [];
+  const leads = lead ? `${rows[0].seat} leads on ${lead[0]} ${signed(rows[0].v)}` + (rows.length > 1 ? ` (${margin(rows)})` : "") : "";
+  if (v) return {title: v.title, tone: v.tone, sub: [v.why ? human(v.why) : reason, leads].filter(Boolean).join(" · ")};
+  if (res) {
+    const pct = res.price === null ? "" : ` · Final ${(res.price * 100).toFixed(1)}%`, called = res.price === null ? "" : (res.price >= 0.5) === res.yes ? "the market called it" : "the market missed it";
+    return {title: `RESOLVED ${res.yes ? "YES" : "NO"}${pct}`, tone: "good", sub: [leads, called, reason].filter(Boolean).join(" · ")};
   }
-  return MM.order.filter(k => typeof MM.m[k] === "number" && has(lim, stem(k)) && !seatSuffix(k)
-    && !(STAGE && STAGE.covers && STAGE.covers.test(k)))
-    .map(k => gauge(k.replace(/_/g, " "), MM.m[k], lim[stem(k)], /outbreak|loss|death|fail|error/.test(k)));
+  if (lead) return {title: `${contractName().toUpperCase()} · ${rows[0].seat} ${signed(rows[0].v)}`, tone: "good", sub: [rows.length > 1 ? margin(rows) : "", `on ${lead[0]}`, reason].filter(Boolean).join(" · ")};
+  const facts = MM.rest.filter(([k, x]) => typeof x === "number" && !SENTINEL([k, x])).slice(0, 3).map(([k, x]) => `${k} ${fmtVal(x, k)}`);
+  return {title: human(contractName()), tone: "", sub: reason || facts.join(" · ")};
+}
+function boundGauges(lost) {  // a metric an event bounds exactly (`max_rounds` -> `rounds_played 4/12`)
+  return MM.order.filter(k => typeof MM.m[k] === "number" && capFor(k) !== undefined && !seatSuffix(k) && !(STAGE && STAGE.covers && STAGE.covers.test(k)))
+    .map(k => gauge(k.replace(/_/g, " "), MM.m[k], capFor(k), MM.m[k] > capFor(k) || (lost && MM.m[k] >= capFor(k))));
+}
+function flagRows(rows) {  // 0/1 per seat (won, survived): ✓ / ✗ chips, never bars with zero slivers
+  const box = el("div", "flags");
+  for (const [mark, want] of [["✓", 1], ["✗", 0]]) {
+    const hit = rows.filter(r => r.v === want);
+    if (!hit.length) continue;
+    const row = el("div", "row" + (want ? "" : " off"));
+    row.append(el("span", "mark" + (want ? " pos" : " dim"), mark), ...orderSeats(hit.map(r => r.seat)).map(seatTag));
+    box.append(row);
+  }
+  return box;
 }
 function standBars(rows) {
+  if (isFlags(rows)) return flagRows(rows);
   const grid = el("div", "sbars"), top = maxAbs(rows.map(r => r.v)), neg = rows.some(r => r.v < 0);
-  const flat = rows.every(r => r.v === rows[0].v), low = Math.min(...rows.map(r => r.v)), cut = rows.length > 10 && !standOpen;
+  const flat = rows.every(r => r.v === rows[0].v), low = rows[rows.length - 1].v, cut = rows.length > 10 && !standOpen;
   const add = r => {
-    const rank = 1 + rows.filter(x => x.v > r.v).length, lead = rank === 1 && !flat;
-    const bar = neg ? signedBar(r.v, top) : el("div", "zbar one");
-    if (!neg) { const f = el("i"); f.style.cssText = `left:0;width:${Math.max(r.v / top * 100, 0.8)}%;background:var(--pos)`; bar.append(f); }
-    const cells = [el("span", "rank", !flat && rank <= 3 && r.v > low ? ["🥇", "🥈", "🥉"][rank - 1] : "#" + rank), seatTag(r.seat), bar, el("b", "num " + signCls(r.v), signed(r.v))];
+    const lead = r.rank === 1 && !flat, bar = neg ? signedBar(r.v, top) : el("div", "zbar one");
+    if (!neg) { const f = el("i"); f.style.cssText = `left:0;width:${r.v ? Math.max(r.v / top * 100, 0.8) : 0}%;background:var(--pos)`; bar.append(f); }
+    const tag = seatTag(r.seat);
+    const cells = [el("span", "rank", !flat && r.rank <= 3 && r.v > low ? ["🥇", "🥈", "🥉"][r.rank - 1] : "#" + r.rank), tag, bar, el("b", "num " + signCls(r.v), signed(r.v))];
     if (lead) cells.forEach(n => n.classList.add("lead"));
     grid.append(...cells);
   };
@@ -1506,28 +1602,45 @@ function standBars(rows) {
   if (cut) rows.slice(-3).forEach(add);
   return grid;
 }
+function youPanel() {  // a seat lens: that seat's own result, receipts, actions and agent cost
+  if (!LENS_SEAT) return null;
+  const box = el("div", "you"), g = leadGroup() || (groupOrder()[0] ? [groupOrder()[0], MM.stand.get(groupOrder()[0])] : null);
+  box.append(el("b", "", "you"), seatTag(LENS_SEAT));
+  const me = g && g[1].find(r => r.seat === LENS_SEAT);
+  if (me) box.append(tile(g[0], isFlags(g[1]) ? (me.v ? "✓" : "✗") : `${signed(me.v)} · #${me.rank} of ${g[1].length}`));
+  const receipt = [...TR.events].reverse().find(e => e.private && actorOf(e) === LENS_SEAT && Object.keys(dd(e)).some(k => MONEY_RE.test(k) && typeof dd(e)[k] === "number"));
+  for (const [k, x] of Object.entries(dd(receipt))) if (typeof x === "number") box.append(tile(k, /pnl|profit/.test(k) ? signed(x) : x));
+  const acts = TR.events.filter(e => e.kind === "action" && e.seat === LENS_SEAT).length;
+  if (acts) box.append(tile("actions", acts));
+  if (AG) box.append(tile("agent", `${AG.turns} turns · ${AG.tools} tool calls` + (AG.cost !== undefined ? ` · $${AG.cost.toFixed(4)}` : "")));
+  return box;
+}
 function renderHero() {
   const hero = $("hero"), status = (TR.outcome && TR.outcome.status) || "unsealed";
-  const fin = STAGE ? stageState(Infinity) : null, b = outcomeBanner(status, fin);
+  const fin = STAGE ? guard(() => stageState(Infinity), null) : null, b = outcomeBanner(status, fin);
   const main = el("div", "hero-main"), kick = el("div", "hero-k"), kpis = el("div", "kpis");
   kick.append(el("span", "badge st-" + (/^[a-z]+$/.test(status) ? status : "unsealed"), status), el("span", "", `${contractName()} · ${TR.trial_id}`));
   main.append(kick, el("div", "hero-t " + (b.tone || ""), b.title));
   if (b.sub) main.append(el("div", "hero-s", b.sub));
-  for (const n of [...(fin && STAGE.kpis ? STAGE.kpis(fin) : []), ...boundGauges()]) kpis.append(n);
+  for (const n of [...(fin && STAGE ? guard(() => STAGE.kpis(fin), []) : []), ...boundGauges(b.tone === "bad")]) kpis.append(n);
   if (kpis.childNodes.length) main.append(kpis);
   hero.replaceChildren(main);
   hero.className = "hero tone-" + (b.tone || "none");
-  const groups = [...MM.stand.keys()];
-  if (!groups.length) return hero.classList.add("solo");
-  if (!groups.includes(standKey)) standKey = groups[0];
-  const side = el("div", "hero-stand"), head = el("div", "row");
-  head.append(el("span", "block-h inline", "Standings"));
-  for (const g of groups) {
-    const btn = el("button", "ghost" + (g === standKey ? " on" : ""), g);
-    btn.onclick = () => { standKey = g; renderHero(); };
-    head.append(btn);
+  hero.dataset.stage = STAGE ? "1" : "";
+  const groups = groupOrder(), you = youPanel(), side = el("div", "hero-stand");
+  if (!groups.length && !you) return hero.classList.add("solo");
+  if (groups.length) {
+    if (!groups.includes(standKey)) standKey = groups[0];
+    const head = el("div", "row");
+    head.append(el("span", "block-h inline", "Standings"));
+    for (const g of groups) {
+      const btn = el("button", "ghost" + (g === standKey ? " on" : ""), g);
+      btn.onclick = () => { standKey = g; renderHero(); };
+      head.append(btn);
+    }
+    side.append(head, standBars(MM.stand.get(standKey)));
   }
-  side.append(head, standBars(MM.stand.get(standKey)));
+  if (you) side.append(you);
   hero.append(side);
 }
 
@@ -1537,15 +1650,46 @@ function openTab(name) {
   for (const p of ["timeline", "metrics", "agent"]) $("pane-" + p).hidden = p !== name;
   if (name === "timeline") drawCharts();
 }
+function renderLanes() {  // past 12 seats: All · Top 5 · you · a seat picker, never a wall of 50 chips
+  const many = SEATS.length > 12, sys = TR.events.some(e => actorOf(e) === "system" && e.kind !== "tick");
+  const lanes = ["all", ...(many ? [...(TOP.length ? ["top"] : []), ...(LENS_SEAT ? [LENS_SEAT] : [])] : SEATS), ...(sys ? ["system"] : [])];
+  const pick = l => { activeLane = l; for (const x of lanePills.children) x.classList.toggle("on", x.dataset.lane === l); renderTimeline(); };
+  lanePills.replaceChildren();
+  for (const l of lanes) {
+    const b = el("button", l === "all" ? "on" : "");
+    b.dataset.lane = l;
+    if (l !== "all" && l !== "top") { const d = el("span", "dot"); d.style.setProperty("--c", l === "system" ? "#64748b" : seatColor(l)); b.append(d); }
+    b.append(document.createTextNode(l === "top" ? "Top 5" : l === LENS_SEAT ? (many ? "you" : l + " (you)") : l));
+    b.onclick = () => pick(l);
+    lanePills.append(b);
+  }
+  if (!many) return;
+  const sel = el("select");
+  sel.setAttribute("aria-label", "Show one seat");
+  sel.append(el("option", "", `seat… (${SEATS.length})`));
+  sel.firstChild.value = "all";
+  for (const st of SEATS) { const o = el("option", "", st); o.value = st; sel.append(o); }
+  sel.onchange = () => pick(sel.value);
+  lanePills.append(sel);
+}
 function loadTrial(idx) {
   trialIdx = idx;
   stopPlay();
   TR = D.trials[idx];
   activeTick = null; activeLane = "all"; activeKind = ""; query = ""; searchBox.value = "";
-  SEATS = seatOrder(TR);
-  STAGE = STAGES.find(st => st.test(TR.events)) || null;
+  SEATS = seatOrder(TR); HILITE = null;
+  MM = modelMetrics(TR); TALLY = modelTally(TR);
+  CAPS = {};  // `max_<m>` / `<m>_limit` / `<m>_max` numbers (never booleans) bound the metric named exactly `<m>`
+  for (const e of TR.events) for (const [k, v] of Object.entries(dd(e))) {
+    const m = typeof v === "number" && v > 0 ? /^max_(.+)$/.exec(k) || /^(.+)_(?:limit|max)$/.exec(k) : null;
+    if (m) CAPS[m[1]] = v;
+  }
+  const lead = leadGroup();
+  TOP = lead ? lead[1].slice(0, 5).map(r => r.seat) : [];
+  if (SEATS.length > 12) HILITE = [...new Set([...TOP, ...(LENS_SEAT ? [LENS_SEAT] : [])])].slice(0, PALETTE.length);
+  pickStage();
   standKey = null; standOpen = false;
-  CHAPS = chaptersOf(TR.events, STAGE && STAGE.beat);
+  CHAPS = chaptersOf(TR.events, STAGE && (e => guard(() => STAGE.beat(e), false)));
   PREV = new Map();
   const last = new Map();
   for (const e of TR.events) {
@@ -1553,9 +1697,10 @@ function loadTrial(idx) {
     if (e.kind !== "tick" && last.has(key)) PREV.set(e.seq, last.get(key));
     last.set(key, e);
   }
-  MM = modelMetrics(TR); TALLY = modelTally(TR); SERIES = modelSeries();
-  $("title").textContent = String(D.job_id).replace(/^\d{8}-\d{6}-\d{6}-/, "") || String(D.job_id);
-  $("meta").textContent = `${SEATS.length} seats · ${CHAPS.filter(c => c.tick).length} ticks · ${TR.events.length} events`;
+  SERIES = modelSeries();
+  const name = String(D.job_id).replace(/^\d{8}-\d{6}-\d{6}-/, "") || String(D.job_id), ticks = CHAPS.filter(c => c.tick).length;
+  $("title").textContent = name; $("title").title = name;
+  $("meta").textContent = `${SEATS.length} seats · ${ticks ? ticks + " ticks" : CHAPS.length + " steps"} · ${TR.events.length} events`;
   if (LENS_SEAT) $("lens-pill").textContent = `lens: ${LENS_SEAT} (you see what ${LENS_SEAT} saw)`;
   renderAgent(TR);
   renderHero();
@@ -1563,15 +1708,7 @@ function loadTrial(idx) {
   renderMetricsPane();
   tickRange.max = String(Math.max(0, CHAPS.length - 1));
   tickRange.value = "0";
-  lanePills.replaceChildren();
-  for (const l of ["all", ...SEATS, "system"]) {
-    if (l === "system" && !TR.events.some(e => actorOf(e) === "system" && e.kind !== "tick")) continue;
-    const b = el("button", l === "all" ? "on" : "");
-    if (l !== "all") { const d = el("span", "dot"); d.style.setProperty("--c", l === "system" ? "#64748b" : seatColor(l)); b.append(d); }
-    b.append(document.createTextNode(l === LENS_SEAT ? l + " (you)" : l));
-    b.onclick = () => { activeLane = l; for (const x of lanePills.children) x.classList.toggle("on", x === b); renderTimeline(); };
-    lanePills.append(b);
-  }
+  renderLanes();
   kindSel.replaceChildren(el("option", "", "all kinds"));
   kindSel.firstChild.value = "";
   for (const k of [...new Set(TR.events.map(e => e.kind))].sort()) { const o = el("option", "", k); o.value = k; kindSel.append(o); }

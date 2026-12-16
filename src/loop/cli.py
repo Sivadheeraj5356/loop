@@ -488,7 +488,7 @@ def export(fmt: Annotated[str, typer.Argument(help="Export format: atif.")], tar
 def _llms_section(heading: str) -> str:
     """The body of one llms.txt section, so `loop kit` and `loop kit --llms` never disagree."""
     body = store.bundled_text("llms.txt", "llms.txt").split(f"\n{heading}\n", 1)[1]
-    return body.split("\n#", 1)[0].strip("\n") + "\n"
+    return re.split(r"\n#{2,3} ", body, maxsplit=1)[0].strip("\n") + "\n"  # not a `# comment`
 
 
 @app.command()

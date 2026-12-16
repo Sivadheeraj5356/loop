@@ -101,8 +101,9 @@ Implement `seats(params)`, `async start(ctx)`, `action_specs(seat_id)`, `awaitin
 
 ## Conventions
 
-- `Outcome(status, fault, metrics, reason)`: `status` in `completed | void | paused | error`. `metrics` must be **flat and numeric** (`{"winner": 2, "trades": 5, "pnl_seat_0": 12.5}`); per-seat keys end in `_seat_<n>` and render as standings; `*_conserved`/`*_violations` render as invariants. Metrics and non-error reasons are public.
+- `Outcome(status, fault, metrics, reason)`: `status` in `completed | void | paused | error`. `metrics` must be **flat and numeric** (`{"winner": 2, "trades": 5, "pnl_seat_0": 12.5}`); per-seat keys end in a seat id (`_seat_<n>`, `score_alice`) and render as standings (named scores `pnl`/`score`/... first; 0/1 flags as ✓/✗); a `max_<metric>` / `<metric>_limit` number in an event draws that metric as a bounded gauge; `*_conserved`/`*_violations` render as invariants. Metrics and non-error reasons are public.
 - `emit(kind, data, vis=..., seat=...)`: `vis="public"` (default, everyone), `vis=(seat_id,)` or `(a, b)` (only those seats), `vis="kernel"` (audits; never shown to seats or `view`/`export`). Never put secrets in `public` events or in `metrics`.
+- Trial parameters (`[params]`, `--set k=v`): `ctx.params` (same as `ctx.trial.params`).
 - Randomness only through `ctx.rng(stream, key)` / the `rng` hook argument. Never `random.random()` or wall-clock time in rules.
 - Free text (board posts, DMs) requires `free_text = True` on the contract class.
 

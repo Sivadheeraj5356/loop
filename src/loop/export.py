@@ -4,7 +4,6 @@ text), strictly through `core.redact()`: `kernel` is refused, `seq` is the redac
 
 from __future__ import annotations
 
-import contextlib
 import html
 import io
 import itertools
@@ -33,8 +32,6 @@ STDOUT_TAIL = 2000  # lines of a seat's stdout.log a replay embeds
 
 # ------------------------------------------------ vendored ATIF-v1.8 schema
 # Mirrors Harbor's pydantic models (`harbor/models/trajectories/*.py`, all `extra="forbid"`).
-
-
 def _obj(props: dict[str, Any], *required: str, nullable: bool = False) -> dict[str, Any]:
     return {"type": ["object", "null"] if nullable else "object", "properties": props,
             "required": list(required), "additionalProperties": False}
@@ -106,8 +103,6 @@ def validate_atif(traj: dict[str, Any]) -> None:
 
 
 # ------------------------------------------------ redacted reads
-
-
 def _seat_of(lens: str) -> str | None:
     """The one lens gate: `redact()` itself refuses `kernel` and anything malformed."""
     redact((), lens)
@@ -130,24 +125,18 @@ def _sidecars(trial_dir: Path, seat_id: str) -> dict[str, Any]:
     """One seat's own `seats/<seat_id>/` logs, capability URLs scrubbed."""
     out: dict[str, Any] = {}
     seat_dir = trial_dir / "seats" / seat_id
-    for name in SIDECARS:
-        path = seat_dir / name
+    for name, path in ((n, seat_dir / n) for n in SIDECARS):
         if any(p.is_symlink() for p in (seat_dir.parent, seat_dir, path)):
             raise ValueError(f"refusing symlinked seat log: {path}")
-        if path.is_file():
-            if name.endswith(".log"):  # plain text lines, never parsed or executed
-                lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-                raw: Any = lines[-STDOUT_TAIL:]
-            else:
-                raw = (read_jsonl(path) if name.endswith(".jsonl")
-                       else json.loads(path.read_text(encoding="utf-8")))
-            out[name] = _scrub(raw)
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")  # `.log`: plain lines, inert
+        out[name] = _scrub(text.splitlines()[-STDOUT_TAIL:] if name.endswith(".log") else
+                           read_jsonl(path) if name.endswith(".jsonl") else json.loads(text))
     return out
 
 
 # ------------------------------------------------ ATIF export
-
-
 def _step(event: Event, seen: set[str]) -> dict[str, Any]:
     step: dict[str, Any] = {"step_id": event.seq + 1, "source": "agent" if event.seat else "system",
         "message": f"{event.kind} {json.dumps(event.data, sort_keys=True)}",
@@ -169,10 +158,9 @@ def export_trial_atif(trial_dir: Path, lens: str = "public") -> dict[str, Any]:
     """One trial as a validated ATIF-v1.8 trajectory seen through `lens`."""
     seat_id, trial_dir = _seat_of(lens), Path(trial_dir)
     events, outcome = _view(trial_dir, lens)
-    extra: dict[str, Any] = {"lens": lens}
+    extra: dict[str, Any] = {"lens": lens} | (
+        {} if seat_id is None else {"seat_sidecars": _sidecars(trial_dir, seat_id)})
     seen: set[str] = set()
-    if seat_id is not None:
-        extra["seat_sidecars"] = _sidecars(trial_dir, seat_id)
     traj = {"schema_version": ATIF_VERSION, "session_id": trial_dir.name,
             "agent": {"name": "loop", "version": __version__},
             "steps": [_step(e, seen) for e in events],
@@ -191,8 +179,6 @@ def export_atif(target: Path, lens: str = "public") -> dict[str, Any]:
 
 
 # ------------------------------------------------ HTML replay (`loop view`)
-
-
 def _inert_json(obj: Any) -> str:
     """JSON safe inside a `<script>` block: no `<`, `>` or `&` survives to end or open a tag."""
     text = json.dumps(obj, allow_nan=False)  # no sort_keys: the contract's metric order stays
@@ -237,18 +223,10 @@ _VIOLATION = re.compile(r"(?:^|_)(?:violations?|conservation_error)$")
 _SEAT_KEY = re.compile(r"^(.+?)_((?:seat|player|agent|firm|worker)_?\d+)$")
 _USAGE = (("input_tokens", "input_tokens"), ("cache_read_tokens", "cache_read_input_tokens"),
           ("cache_write_tokens", "cache_creation_input_tokens"), ("output_tokens", "output_tokens"))
-_BOUND = re.compile(r"^max_(.+)$|^(.+)_limit$")  # `max_rounds`, `outbreak_limit`: a gauge's top
-_GLYPH = {"spades": "♠", "clubs": "♣", "diamonds": "♦", "hearts": "♥"}
-_SAY = {  # one glance per well-known shape: the first template whose keys all exist is shown
-    "trade": ("{buyer} bought {suit} @ {price} from {seller}", "{seats0} ⇄ {seats1} ×{count}"),
-    "shout": ('"{count}!"',), "bell": ("★ cornered {commodity}",),
-    "infect": ("+{cubes} {strain} → {city}",), "dawn": ("{message} ({role})", "{message}"),
-    "outbreak": ("OUTBREAK {city} ({strain}) · total {total}",),
-    "votes": ("{eliminated} voted out ({role}) · tally {tally}", "nobody out · tally {tally}"),
-    "game.over": ("{winner} won · {cause} · day {day}", "team won={team_won} · {reason} · "
-                  "outbreaks {outbreaks}/{outbreak_limit}"),
-    "action": ("{kind} {strain} ×{removed} @ {at}", "{kind} {at} → {city}",
-               "{kind} {strain} @ {at}", "{kind} → {to_seat} @ {at}", "{kind} @ {at}")}
+_BOUND = re.compile(r"^max_(.+)$|^(.+)_(?:limit|max)$")  # `max_rounds`, `outbreak_limit`
+_OF_BOUND = ("", "s", "_played", "_found", "_used", "_spent", "_taken")  # of `max_rounds`...
+_LEAD = ("pnl", "score", "profit", "reward", "payoff", "points", "return", "wealth", "best")
+_WON = re.compile(r"^(.+)_won$")
 _CONTROL = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 _NAMED = {"\n": "\\n", "\r": "\\r", "\t": "\\t"}
 
@@ -275,10 +253,6 @@ def clean(text: Any) -> str:
     """`text` with every control character (ANSI/OSC escapes, newlines, C1) made visible, so
     untrusted event text can neither forge terminal lines nor drive the terminal."""
     return _CONTROL.sub(lambda m: _NAMED.get(m[0], f"\\x{ord(m[0]):02x}"), str(text))
-
-
-def _num(val: float) -> str:
-    return f"{val:.4g}" if abs(val) < 1e4 else f"{val:.0f}"
 
 
 def _pair(val: Any) -> str | None:
@@ -308,7 +282,7 @@ def _short(val: Any, limit: int = 64) -> str:
     if isinstance(val, bool) or val is None:
         return str(val).lower()
     if isinstance(val, int | float):
-        return _num(val) if isinstance(val, float) else str(val)
+        return str(val) if isinstance(val, int) else f"{val:{'.4g' if abs(val) < 1e4 else '.0f'}}"
     if not isinstance(val, dict | list) or limit < 8:
         text = clean(val) if not isinstance(val, dict | list) else "…"
         return text if len(text) <= limit else text[:max(1, limit - 1)] + "…"
@@ -347,7 +321,7 @@ def _parts_of(kind: str, data: dict[str, Any], seat: str | None, drop: Any = (),
     lead = []
     if kind == "action":  # the kernel's action events: `order side=YES shares=5`
         skip |= {"action_id", "name"}
-        lead = [("", clean(data.get("name", "?")))]
+        lead = [("", clean(data["name"]))] if "name" in data else []
     return actor, lead + _items(data, skip, limit)
 
 
@@ -397,22 +371,8 @@ def _wrap(head: Text, items: list[Text], width: int) -> list[Text]:
 def format_event_line(kind: str, data: dict[str, Any], *, seat: str | None = None,
                       seq: int | None = None, prefix: str = "", color: bool | None = None) -> str:
     """One event as one aligned terminal line (`loop run`'s live stream)."""
-    head, items = _event_row(kind, data, seat, seq, prefix)
-    flat = data | {f"{k}{i}": x for k, v in data.items() if isinstance(v, list)
-                   for i, x in enumerate(v)}  # `seats0`, `seats1`: list items by position
-    vals = {k: _short(_GLYPH.get(v, v) if isinstance(v, str) else v)
-            for k, v in flat.items() if v is not None}
-    for template in _SAY.get(kind, ()):
-        with contextlib.suppress(KeyError):  # a template naming a missing key: try the next one
-            items = [Text(template.format_map(vals), style="bold")]
-            break
+    head, items = _event_row(kind, data, seat, seq, prefix)  # every field, nothing dropped
     return _render([head + Text(" ").join(items)], use_color() if color is None else color)[0]
-
-
-def _runs(events: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
-    """Consecutive events of one kind and key shape (each tick stands alone)."""
-    return [list(run) for _, run in itertools.groupby(events, lambda e: (
-        e["kind"], tuple(sorted(e["data"])), e["seq"] if e["kind"] == "tick" else 0))]
 
 
 def _burst(run: list[dict[str, Any]]) -> tuple[Text, list[Text]]:
@@ -442,7 +402,8 @@ def format_events(events: list[dict[str, Any]], *, color: bool = False,
                   width: int | None = None) -> list[str]:
     """`loop inspect`'s event stream: bursts folded, repeated snapshots reduced to the diff."""
     w, rows, last = width or _width(), [], {}
-    for run in _runs(events):
+    for run in [list(r) for _, r in itertools.groupby(events, lambda e: (  # same kind and keys
+            e["kind"], tuple(sorted(e["data"])), e["seq"] if e["kind"] == "tick" else 0))]:
         if len(run) >= 3:
             rows += _wrap(*_burst(run), w)
             continue
@@ -456,46 +417,47 @@ def format_events(events: list[dict[str, Any]], *, color: bool = False,
     return _render(rows, color, w)
 
 
-def _split_metrics(metrics: dict[str, Any]) -> tuple[dict[str, bool], dict[str, Any], dict]:
-    """(invariants -> ok, seat-indexed groups by prefix, the rest), in the contract's order."""
-    inv, seats, rest = {}, {}, {}
+def _split_metrics(metrics: dict[str, Any], seats: tuple = ()) -> tuple[dict, dict, dict]:
+    """(invariants -> ok, seat groups by prefix, named scores first, the rest), contract order.
+    A group's keys end in a real seat id (`score_alice`; `seats` longest first) or `_seat_3`."""
+    inv, groups, rest = {}, {}, {}
     for k, v in metrics.items():
         num = isinstance(v, int | float) and not isinstance(v, bool)
+        seat = next((s for s in seats if k.endswith("_" + s)), None) or (
+            (m := _SEAT_KEY.match(k)) and m[2])
         if num and _VIOLATION.search(k):
             inv[k] = v == 0
         elif _INVARIANT.search(k) and isinstance(v, int | float) and v in (0, 1):
             inv[k] = bool(v)
-        elif num and (m := _SEAT_KEY.match(k)):
-            seats.setdefault(m[1], {})[m[2]] = v
+        elif num and seat:
+            groups.setdefault(k[:-len(seat) - 1], {})[seat] = v
         else:
             rest[k] = v
-    return inv, seats, rest
+    return inv, dict(sorted(groups.items(), key=lambda kv: _rank(kv[0]))), rest
+
+
+def _rank(name: str) -> int:
+    """How surely a seat group is a score (`pnl` 0, `score` 1, ...); other names rank last."""
+    return next((i for i, w in enumerate(_LEAD) if w in name.split("_")), len(_LEAD))
 
 
 def _grid(metrics: dict[str, Any], width: int) -> list[Text]:
-    """Aligned `key value` cells, as many per row as fit `width` (never a wrapped row)."""
+    """Aligned `key value` cells packed into `width` columns: a cell is never split."""
     cells = [(clean(k), _short(v, 24), isinstance(v, int | float) and v < 0)
              for k, v in metrics.items()]
-    if not cells:
-        return []
-    kw, vw = min(max(len(k) for k, _, _ in cells), 30), max(len(v) for _, v, _ in cells)
-    cols, rows = max(1, (width + 1) // (kw + vw + 4)), []
-    for i in range(0, len(cells), cols):
-        line = Text("  ")
-        for k, v, neg in cells[i:i + cols]:
-            line.append(f"{k if len(k) <= kw else k[:kw - 1] + '…':<{kw}} ", "dim")
-            line.append(f"{v:>{vw}}   ", "red" if neg else "bold")
-        rows.append(line)
-    return rows
+    vw = max((len(v) for _, v, _ in cells), default=0)
+    kw = max(4, min(max((len(k) for k, _, _ in cells), default=0), 30, width - vw - 8))
+    return _wrap(Text("  "), [Text.assemble((f"{k if len(k) <= kw else k[:kw - 1] + '…':<{kw}} ",
+        "dim"), (f"{v:>{vw}}  ", "red" if neg else "bold")) for k, v, neg in cells], width)
 
 
-def format_metrics_lines(metrics: dict[str, Any], *, color: bool | None = None,
-                         width: int | None = None) -> list[str]:
+def format_metrics_lines(metrics: dict[str, Any], *, color: bool | None = None, width: int | None
+                         = None, seats: tuple[str, ...] = (), collapse: bool = True) -> list[str]:
     """Metrics in contract order: invariants ✓/✗, ranked seat standings, a width-fit grid."""
     if not metrics:
         return []
     w = width or _width()
-    inv, seats, rest = _split_metrics(metrics)
+    inv, groups, rest = _split_metrics(metrics, seats)
     rows: list[Text] = [Text("  metrics:", style="bold")]
     if bad := [k for k, ok in inv.items() if not ok]:
         rows.append(Text(f"  ✗ invariants {len(inv) - len(bad)}/{len(inv)}: " + " ".join(
@@ -504,57 +466,86 @@ def format_metrics_lines(metrics: dict[str, Any], *, color: bool | None = None,
         rows.append(Text(f"  ✓ invariants {len(inv)}/{len(inv)} ({', '.join(map(clean, inv))})",
                          style="green"))
     c = use_color() if color is None else color
-    for prefix, vals in seats.items():
-        rows += _standings(clean(prefix), vals, c, w)
-    return _render(rows + _grid(rest, w), c, w)
+    for prefix, vals in groups.items():
+        rows += _standings(clean(prefix), vals, c, w, collapse)
+    return _render(rows + (_grid(rest, w) if rest else []), c, w)
 
 
-def _standings(name: str, vals: dict[str, float], bars: bool, width: int) -> list[Text]:
-    """Seats best first (past 10: top 5, `(+N more)`, bottom 3); on a TTY one barred line each."""
+def _standings(name: str, vals: dict[str, float], bars: bool, width: int,
+               collapse: bool = True) -> list[Text]:
+    """0/1 flags as ✓/✗ chips; else best first (past 10, if `collapse`: top 5, `(+N more)`,
+    bottom 3), on a TTY barred, diverging from a `│` zero axis when any value is negative."""
+    if all(v in (0, 1) for v in vals.values()):
+        return _wrap(Text(f"  {name}: ", style="bold"), [Text(f"{mark} " + " ".join(
+            clean(s) for s, v in vals.items() if v == want), tone) for mark, want, tone in (
+                ("✓", 1, "green"), ("✗", 0, "dim")) if want in vals.values()], width)
     shown = {s: ("+" if v > 0 else "") + _short(v) for s, v in vals.items()}
     pad, vpad = (max(map(len, vals)), max(map(len, shown.values()))) if bars else (0, 0)
-    top, room = max(map(abs, vals.values())) or 1, min(30, width - pad - vpad - 8)
+    neg, top = any(v < 0 for v in vals.values()), max(map(abs, vals.values())) or 1
+    half = max(4, min(30, width - pad - vpad - 8)) // (2 if neg else 1)
 
     def cell(seat: str, v: float) -> Text:
-        tone = "green" if v > 0 else "red" if v < 0 else ""
-        bar = " " + "█" * max(v != 0, round(abs(v) / top * room)) if bars else ""
+        n, tone = max(v != 0, round(abs(v) / top * half)), "green" if v > 0 else "red" * (v < 0)
+        axis = (" " * (half - n) + "█" * n if v < 0 else " " * half) + "│" if neg else ""
+        bar = f" {axis}{'█' * n * (v > 0 or not neg)}" if bars else ""
         return Text.assemble(f"{clean(seat):<{pad}} ", (f"{shown[seat]:>{vpad}}", tone),
                              (bar.rstrip(), tone))
     cells = [cell(*kv) for kv in sorted(vals.items(), key=lambda kv: -kv[1])]
-    if len(cells) > 10:
+    if collapse and len(cells) > 10:
         cells[5:-3] = [Text(f"(+{len(cells) - 8} more)", "dim")]
     if bars:
         return [Text(f"  {name}:", "bold"), *(Text("    ") + c for c in cells)]
     return _wrap(Text(f"  {name}: ", style="bold"), cells, width)
 
 
-def _outcome(r: dict[str, Any], events: list[dict[str, Any]]) -> list[Text]:
-    """`▶ MAFIA WON · cause · leader seat_1 score +1`, then `outbreaks 10/6 ██████` gauges."""
-    def stem(k: str) -> str:
-        return k.split("_")[0].removesuffix("s")
-    metrics, end, caps = r.get("metrics") or {}, {}, {}
-    for e in events:
-        end = e["data"] if {"winner", "team_won"} & e["data"].keys() else end
-        caps |= {stem(m[1] or m[2]): v for k, v in e["data"].items()
-                 if isinstance(v, int | float) and v > 0 and (m := _BOUND.match(k))}
-    win, team, status = end.get("winner"), end.get("team_won"), r.get("status")
+def _verdict(metrics: dict[str, Any], final: dict[str, Any]) -> tuple[str, bool]:
+    """(`MAFIA WON` | `TEAM LOST` | '', lost) from the final event or the sealed metrics only:
+    an earlier event's `winner` (an auction round's) never names the trial's."""
+    win, team = final.get("winner"), final.get("team_won")
+    if isinstance(win, str) and win:
+        return ("DRAW" if win == "draw" else f"{clean(win).upper()} WON"), False
+    if isinstance(team, bool):
+        return ("TEAM WON" if team else "TEAM LOST"), not team
+    flags = {m[1]: v for k, v in metrics.items() if (m := _WON.match(k)) and v in (0, 1)}
+    won, lost = [k for k, v in flags.items() if v == 1], flags == {"team": 0}
+    return (f"{clean(won[0]).upper()} WON" if len(won) == 1 else "TEAM LOST" if lost else ""), lost
+
+
+def _lead(name: str, vals: dict[str, float]) -> str:
+    """`leader seat_1 pnl +147 (+30 over seat_3)`, `(tied)` when the top two are level."""
+    (seat, v), *rest = sorted(vals.items(), key=lambda kv: -kv[1])
+    gap = "" if not rest else " (tied)" if v == rest[0][1] else (
+        f" (+{_short(v - rest[0][1])} over {clean(rest[0][0])})")
+    return f"leader {clean(seat)} {name} {'+' if v > 0 else ''}{_short(v)}{gap}"
+
+
+def _outcome(r: dict[str, Any], events: list[dict[str, Any]], seats: tuple = ()) -> list[Text]:
+    """`▶ MAFIA WON · Mafia reached parity · leader seat_1 pnl +147`, then each exactly capped
+    metric's gauge (`outbreaks 10/6 ████████████▶`): red only once a limit breaks or loses."""
+    metrics, status = r.get("metrics") or {}, r.get("status")
+    final = next((e["data"] for e in reversed(events) if e["kind"] not in ("trial.end", "tick")
+                  ), {})  # the trial's last word: only it (or the sealed metrics) names a winner
+    (verdict, lost), why = _verdict(metrics, final), final.get("reason") or final.get("cause")
+    _, groups, rest = _split_metrics(metrics, seats)
+    lead = next(((k, v) for k, v in groups.items() if _rank(k) < len(_LEAD) and not all(
+        x in (0, 1) for x in v.values())), None)  # never `errors`: it may be lower-is-better
     bits = [f"{clean(r.get('fault'))} fault" if status == "error" else
-            "" if status == "completed" else clean(status).upper()]
-    if isinstance(win, str) or isinstance(team, bool):
-        bits.append(f"{clean(win).upper()} WON" if isinstance(win, str) else
-                    "TEAM WON" if team else "TEAM LOST")
-    bits.append(clean(end.get("reason") or end.get("cause") or ""))  # line 0 has `r["reason"]`
-    if group := next(iter(_split_metrics(metrics)[1].items()), None):
-        seat, v = max(group[1].items(), key=lambda kv: kv[1])
-        bits.append(f"leader {clean(seat)} {clean(group[0])} {'+' if v > 0 else ''}{_short(v)}")
-    tone = "bold red" if status == "error" or team is False else "bold green"
-    out = [Text("  ▶ " + " · ".join(b for b in bits if b), tone)]
-    for k, v in metrics.items():
-        if isinstance(v, int | float) and not _SEAT_KEY.match(k) and (cap := caps.get(stem(k))):
-            n, tone = min(12, round(cap)), "red" if v >= cap else "cyan"  # red: the cap is reached
-            full = max(0, min(n, round(v / cap * n)))
-            out.append(Text.assemble(f"  {clean(k)} ", (f"{_short(v)}/{_short(cap)} ", "bold"),
-                                     ("█" * full, tone), ("░" * (n - full), "dim")))
+            "" if status == "completed" else clean(status).upper(), verdict,
+            (clean(why).replace("_", " ").capitalize() if re.fullmatch(r"[a-z0-9_]+", why)
+             else clean(why)) if isinstance(why, str) and why != r.get("reason") else "",
+            _lead(clean(lead[0]), lead[1]) if lead else ""]
+    tone = "bold red" if status == "error" or lost else "bold green"
+    out = [Text("  ▶ " + " · ".join(b for b in bits if b), tone)] if any(bits) else []
+    caps = {m[1] or m[2]: v for e in events for k, v in e["data"].items() if isinstance(
+        v, int | float) and not isinstance(v, bool) and v > 0 and (m := _BOUND.match(k))}
+    for k, v in rest.items():
+        cap = next((c for n, c in caps.items() if n == k + "s" or k in [n + x for x in _OF_BOUND]),
+                   None)  # exact: `max_bid` never caps `bid_volume`; `max_rounds` does `rounds`
+        if isinstance(v, int | float) and not isinstance(v, bool) and cap:
+            full, over = max(0, min(12, round(v / cap * 12))), v > cap
+            tone = "red" if over or (lost and v >= cap) else "cyan"
+            out.append(Text.assemble(f"  {clean(k)} ", (f"{_short(v)}/{_short(cap)} ", "bold"), (
+                "█" * full, tone), ("░" * (12 - full), "dim"), ("▶" * over, tone)))
     return out
 
 
@@ -572,9 +563,8 @@ def format_calls_lines(calls: dict[str, list[dict[str, Any]]], *, color: bool = 
         tok = f" · {pt} in{pct}, {ct} out" if (pt or ct) else ""
         rows.append(Text(f"  {clean(seat_id)}: {len(seat_calls)} model call(s){tok}", "bold"))
         for idx, row in enumerate(seat_calls[:12], 1):
-            note = row.get("reasoning") or row.get("thinking") or row.get("text") or ""
-            first = str(note).strip().splitlines()[0] if str(note).strip() else ""
-            snippet = f" — {_short(first, 72)}" if first else ""
+            note = str(row.get("reasoning") or row.get("thinking") or row.get("text") or "").strip()
+            snippet = f" — {_short(note.splitlines()[0], 72)}" if note else ""
             rows.append(Text(f"    #{idx} {clean(row.get('model', ''))}{snippet}".rstrip(), "dim"))
         if len(seat_calls) > 12:
             rows.append(Text(f"    ... +{len(seat_calls) - 12} more in "
@@ -659,13 +649,6 @@ def action_tally(events: list[dict[str, Any]]) -> dict[str, dict[str, int]]:
     return {seat: dict(c) for seat, c in out.items()}
 
 
-def format_tally_lines(tally: dict[str, dict[str, int]]) -> list[str]:
-    """`    seat_0: order×6 (pass×6)` per seat."""
-    return ["  actions:", *(f"    {clean(seat)}: " + " ".join(
-        f"({clean(k.partition(':')[2])}×{n})" if ":" in k else f"{clean(k)}×{n}"
-        for k, n in counts.items()) for seat, counts in tally.items())] if tally else []
-
-
 def summarize_trial(view: dict[str, Any]) -> dict[str, Any]:
     """Compact machine-readable trial digest for AI agents (`loop inspect --summary --json`)."""
     r = view["result"] or {"status": "unsealed", "fault": None, "reason": "", "metrics": {}}
@@ -707,15 +690,21 @@ def format_aggregate_lines(agg: dict[str, Any]) -> list[str]:
 
 
 def _trial_block(t: dict[str, Any], lens: str, summary: bool, raw: bool, c: bool) -> list[str]:
-    r = t["result"] or {"status": "unsealed"}
+    r, start = t["result"] or {"status": "unsealed"}, next((e["data"] for e in t["events"] if e[
+        "kind"] == "trial.start"), {})  # the trial's own seat ids, longest first: `bob_2`, `bob`
+    seats = tuple(sorted(map(str, start.get("seats") or ()), key=len, reverse=True))
     lines = [clean(f"{t['trial_id']}: {r['status']} ({lens} lens) {r.get('reason') or ''}"
-                   ).rstrip(), *format_metrics_lines(r.get("metrics") or {}, color=c)]
+                   ).rstrip(), *format_metrics_lines(r.get("metrics") or {}, color=c, seats=seats,
+                                                     collapse=summary)]
     if summary:
-        lines[1:1] = _render(_outcome(r, t["events"]), c)  # line 0 stays the status line
+        lines[1:1] = _render(_outcome(r, t["events"], seats), c)  # line 0 stays the status line
         counts = Counter(e["kind"] for e in t["events"])  # first-appearance (game) order
         lines += _render(_wrap(Text("  events: "), [Text(f"{clean(k)}={v}")
                                                     for k, v in counts.items()], _width()), c)
-        lines += format_tally_lines(action_tally(t["events"]))
+        lines += ["  actions:", *(f"    {clean(seat)}: " + " ".join(  # `seat_0: order×6 (pass×6)`
+            f"({clean(k.partition(':')[2])}×{n})" if ":" in k else f"{clean(k)}×{n}" for k, n in
+            counts.items()) for seat, counts in tally.items())] if (
+                tally := action_tally(t["events"])) else []
     elif raw:
         lines.extend(f"  {e['seq']:>4} {clean(e['kind'])} "
                      f"{json.dumps(e['data'], sort_keys=True)}" for e in t["events"])

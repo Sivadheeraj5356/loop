@@ -12,19 +12,20 @@ SRC_ROOT = Path(__file__).resolve().parents[1] / "src" / "loop"
 
 FILE_LOC_CEILINGS: dict[str, int] = {  # v0.2.10: zero-sum rebalance (caps still sum to 4680)
     "__init__.py": 8,
-    "core.py": 715,
+    "core.py": 718,
     "store.py": 275,
     "kit.py": 592,
-    "llm.py": 326,
+    "llm.py": 328,
     "mcp.py": 256,
     "harbor.py": 422,
-    "rl.py": 243,
+    "rl.py": 244,
     "adapter.py": 267,
-    "export.py": 771,
+    "export.py": 765,
     "cloud.py": 250,
     "cli.py": 555,
 }
 TOTAL_LOC_CEILING = 4650
+VIEWER_LOC_CEILING = 1800  # the bundled HTML replay is budgeted too: growth must be traded for
 BANNED_CLASS_SUFFIXES = ("Manager", "Handler", "Registry")
 DUPLICATE_WINDOW = 8
 
@@ -49,6 +50,11 @@ def test_loc_ceilings() -> None:
         cap = FILE_LOC_CEILINGS[path.name]
         assert count <= cap, f"{path.name} has {count} LOC > ceiling {cap}"
     assert total <= TOTAL_LOC_CEILING, f"Total src/loop LOC {total} > ceiling {TOTAL_LOC_CEILING}"
+
+
+def test_viewer_loc_ceiling() -> None:
+    lines = (SRC_ROOT / "viewer.html").read_text(encoding="utf-8").splitlines()
+    assert len(lines) <= VIEWER_LOC_CEILING, f"viewer.html: {len(lines)} > {VIEWER_LOC_CEILING}"
 
 
 def test_no_complexity_suppressions_or_banned_class_names() -> None:

@@ -179,6 +179,10 @@ class EnvContext:
     rng: Callable[[str, Any], random.Random]
     boundary: Callable[[str, Any], bool] = _no_boundary
 
+    @property
+    def params(self) -> dict[str, Any]:  # `ctx.params` is `ctx.trial.params`
+        return self.trial.params
+
 
 class ActionPort(Protocol):
     """The only surface a seat touches: its specs, its redacted view, its actions."""
