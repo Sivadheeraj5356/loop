@@ -30,10 +30,8 @@ SYSTEM = ("You occupy one seat in a multi-agent contract run by a referee. Each 
           "fix the call and try again.")
 NUDGE = "You did not call a tool. Call exactly one tool now to take your action."
 ROUTES = ("anthropic", "openai", "litellm")
-MAX_TOKENS = 16000
-MAX_RETRIES = 4
+MAX_TOKENS, MAX_RETRIES, MIN_TIMEOUT_SEC = 16000, 4, 0.1
 HTTP_TIMEOUT_SEC = 600.0  # used when the environment sets no deadline
-MIN_TIMEOUT_SEC = 0.1
 EPHEMERAL = {"type": "ephemeral"}
 
 
@@ -150,8 +148,7 @@ class _AnthropicChat(_Chat):
         if resp.get("stop_reason") == "refusal":
             _append_log(self.log, body, resp)
             raise RuntimeError(f"model refused: {resp.get('stop_details')}")
-        content = resp.get("content") or []
-        if content:  # an empty assistant turn is illegal to replay
+        if content := resp.get("content") or []:  # an empty assistant turn is illegal to replay
             self.history.append({"role": "assistant", "content": content})
         calls = [_Call(b["id"], b["name"], b["input"] if isinstance(b.get("input"), dict) else None)
                  for b in content if b["type"] == "tool_use"]
