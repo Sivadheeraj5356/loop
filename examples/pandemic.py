@@ -135,7 +135,7 @@ class Pandemic(TurnContract):
 
     def _public(self, state: PandemicState) -> dict[str, Any]:
         return {"round": state.round_idx + 1, **state.cfg, "positions": dict(state.pos),
-                "labs": state.labs, "cured": state.cured,
+                "labs": state.labs, "cured": state.cured, "max_cures": len(STRAINS),
                 "cubes": {c: s for c, s in state.cubes.items() if any(s.values())},
                 "supply": state.supply, "outbreaks": state.stats["outbreaks"],
                 "infection_rate": state.rate, "player_deck": len(state.decks["player"]),

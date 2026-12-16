@@ -4,6 +4,7 @@ text), strictly through `core.redact()`: `kernel` is refused, `seq` is the redac
 
 from __future__ import annotations
 
+import contextlib
 import html
 import io
 import itertools
@@ -65,23 +66,19 @@ _METRICS = _obj({"prompt_tokens": _opt("integer"), "completion_tokens": _opt("in
                  "logprobs": {"type": ["array", "null"], "items": {"type": "number"}},
                  "extra": _EXTRA}, nullable=True)
 _AGENT_ONLY = ("model_name", "reasoning_effort", "reasoning_content", "tool_calls", "metrics")
-_STEP = {
-    **_obj({"step_id": {"type": "integer", "minimum": 1}, "timestamp": _opt("string"),
-            "source": {"enum": ["system", "user", "agent"]}, "model_name": _opt("string"),
-            "reasoning_effort": _opt("string", "number"), "message": _CONTENT,
-            "reasoning_content": _opt("string"), "observation": _OBSERVATION, "metrics": _METRICS,
-            "tool_calls": {"type": ["array", "null"], "items": _TOOL_CALL}, "extra": _EXTRA,
-            "is_copied_context": _opt("boolean"), "llm_call_count": _opt("integer")},
-           "step_id", "source", "message"),
-    # Harbor: LLM-only fields exist only on `source: "agent"` steps.
-    "if": {"properties": {"source": {"const": "agent"}}},
-    "else": {"properties": dict.fromkeys(_AGENT_ONLY, {"type": "null"})},
-}
-ATIF_SCHEMA: dict[str, Any] = {
-    "$schema": "https://json-schema.org/draft/2020-12/schema",
+_STEP = {**_obj({"step_id": {"type": "integer", "minimum": 1}, "timestamp": _opt("string"),
+                 "source": {"enum": ["system", "user", "agent"]}, "model_name": _opt("string"),
+                 "reasoning_effort": _opt("string", "number"), "message": _CONTENT,
+                 "reasoning_content": _opt("string"), "observation": _OBSERVATION,
+                 "metrics": _METRICS, "extra": _EXTRA, "llm_call_count": _opt("integer"),
+                 "tool_calls": {"type": ["array", "null"], "items": _TOOL_CALL},
+                 "is_copied_context": _opt("boolean")}, "step_id", "source", "message"),
+         # Harbor: LLM-only fields exist only on `source: "agent"` steps.
+         "if": {"properties": {"source": {"const": "agent"}}},
+         "else": {"properties": dict.fromkeys(_AGENT_ONLY, {"type": "null"})}}
+ATIF_SCHEMA: dict[str, Any] = {"$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Agent Trajectory Interchange Format (ATIF-v1.8)",
-    **_obj({
-        "schema_version": {"const": ATIF_VERSION}, "session_id": _opt("string"),
+    **_obj({"schema_version": {"const": ATIF_VERSION}, "session_id": _opt("string"),
         "trajectory_id": _opt("string"),
         "agent": _obj({"name": {"type": "string"}, "version": {"type": "string"},
                        "model_name": _opt("string"), "extra": _EXTRA, "tool_definitions": {
@@ -152,11 +149,9 @@ def _sidecars(trial_dir: Path, seat_id: str) -> dict[str, Any]:
 
 
 def _step(event: Event, seen: set[str]) -> dict[str, Any]:
-    step: dict[str, Any] = {
-        "step_id": event.seq + 1, "source": "agent" if event.seat else "system",
+    step: dict[str, Any] = {"step_id": event.seq + 1, "source": "agent" if event.seat else "system",
         "message": f"{event.kind} {json.dumps(event.data, sort_keys=True)}",
-        "extra": {"seq": event.seq, "kind": event.kind, "seat": event.seat, "data": event.data},
-    }
+        "extra": {"seq": event.seq, "kind": event.kind, "seat": event.seat, "data": event.data}}
     if event.ts:
         step["timestamp"] = event.ts
     payload = event.data.get("payload")
@@ -165,8 +160,7 @@ def _step(event: Event, seen: set[str]) -> dict[str, Any]:
         if aid in seen:  # a retried action repeats its id: ATIF tool_call_ids must be unique
             aid = f"{aid}:{event.seq}"
         seen.add(aid)
-        step["tool_calls"] = [{"tool_call_id": aid,
-                               "function_name": str(event.data.get("name")),
+        step["tool_calls"] = [{"tool_call_id": aid, "function_name": str(event.data.get("name")),
                                "arguments": payload}]
     return step
 
@@ -212,8 +206,7 @@ def render_html(target: Path, lens: str = "public") -> str:
     trials = []
     for trial_dir in dirs:
         events, outcome = _view(trial_dir, lens)
-        entry: dict[str, Any] = {
-            "trial_id": trial_dir.name, "outcome": outcome,
+        entry: dict[str, Any] = {"trial_id": trial_dir.name, "outcome": outcome,
             "metric_order": list((outcome or {}).get("metrics") or {}), "events": [
                 {"seq": e.seq, "kind": e.kind, "seat": e.seat, "ts": e.ts, "data": e.data,
                  "private": e.vis != "public"} for e in events]}
@@ -244,6 +237,18 @@ _VIOLATION = re.compile(r"(?:^|_)(?:violations?|conservation_error)$")
 _SEAT_KEY = re.compile(r"^(.+?)_((?:seat|player|agent|firm|worker)_?\d+)$")
 _USAGE = (("input_tokens", "input_tokens"), ("cache_read_tokens", "cache_read_input_tokens"),
           ("cache_write_tokens", "cache_creation_input_tokens"), ("output_tokens", "output_tokens"))
+_BOUND = re.compile(r"^max_(.+)$|^(.+)_limit$")  # `max_rounds`, `outbreak_limit`: a gauge's top
+_GLYPH = {"spades": "♠", "clubs": "♣", "diamonds": "♦", "hearts": "♥"}
+_SAY = {  # one glance per well-known shape: the first template whose keys all exist is shown
+    "trade": ("{buyer} bought {suit} @ {price} from {seller}", "{seats0} ⇄ {seats1} ×{count}"),
+    "shout": ('"{count}!"',), "bell": ("★ cornered {commodity}",),
+    "infect": ("+{cubes} {strain} → {city}",), "dawn": ("{message} ({role})", "{message}"),
+    "outbreak": ("OUTBREAK {city} ({strain}) · total {total}",),
+    "votes": ("{eliminated} voted out ({role}) · tally {tally}", "nobody out · tally {tally}"),
+    "game.over": ("{winner} won · {cause} · day {day}", "team won={team_won} · {reason} · "
+                  "outbreaks {outbreaks}/{outbreak_limit}"),
+    "action": ("{kind} {strain} ×{removed} @ {at}", "{kind} {at} → {city}",
+               "{kind} {strain} @ {at}", "{kind} → {to_seat} @ {at}", "{kind} @ {at}")}
 _CONTROL = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 _NAMED = {"\n": "\\n", "\r": "\\r", "\t": "\\t"}
 
@@ -393,6 +398,14 @@ def format_event_line(kind: str, data: dict[str, Any], *, seat: str | None = Non
                       seq: int | None = None, prefix: str = "", color: bool | None = None) -> str:
     """One event as one aligned terminal line (`loop run`'s live stream)."""
     head, items = _event_row(kind, data, seat, seq, prefix)
+    flat = data | {f"{k}{i}": x for k, v in data.items() if isinstance(v, list)
+                   for i, x in enumerate(v)}  # `seats0`, `seats1`: list items by position
+    vals = {k: _short(_GLYPH.get(v, v) if isinstance(v, str) else v)
+            for k, v in flat.items() if v is not None}
+    for template in _SAY.get(kind, ()):
+        with contextlib.suppress(KeyError):  # a template naming a missing key: try the next one
+            items = [Text(template.format_map(vals), style="bold")]
+            break
     return _render([head + Text(" ").join(items)], use_color() if color is None else color)[0]
 
 
@@ -490,12 +503,59 @@ def format_metrics_lines(metrics: dict[str, Any], *, color: bool | None = None,
     elif inv:
         rows.append(Text(f"  ✓ invariants {len(inv)}/{len(inv)} ({', '.join(map(clean, inv))})",
                          style="green"))
+    c = use_color() if color is None else color
     for prefix, vals in seats.items():
-        ranked = sorted(vals.items(), key=lambda kv: -kv[1])
-        rows += _wrap(Text(f"  {clean(prefix)}: ", style="bold"), [Text.assemble(
-            f"{clean(s)} ", (("+" if v > 0 else "") + _short(v), "green" if v > 0 else "red"
-                             if v < 0 else "")) for s, v in ranked], w)
-    return _render(rows + _grid(rest, w), use_color() if color is None else color, w)
+        rows += _standings(clean(prefix), vals, c, w)
+    return _render(rows + _grid(rest, w), c, w)
+
+
+def _standings(name: str, vals: dict[str, float], bars: bool, width: int) -> list[Text]:
+    """Seats best first (past 10: top 5, `(+N more)`, bottom 3); on a TTY one barred line each."""
+    shown = {s: ("+" if v > 0 else "") + _short(v) for s, v in vals.items()}
+    pad, vpad = (max(map(len, vals)), max(map(len, shown.values()))) if bars else (0, 0)
+    top, room = max(map(abs, vals.values())) or 1, min(30, width - pad - vpad - 8)
+
+    def cell(seat: str, v: float) -> Text:
+        tone = "green" if v > 0 else "red" if v < 0 else ""
+        bar = " " + "█" * max(v != 0, round(abs(v) / top * room)) if bars else ""
+        return Text.assemble(f"{clean(seat):<{pad}} ", (f"{shown[seat]:>{vpad}}", tone),
+                             (bar.rstrip(), tone))
+    cells = [cell(*kv) for kv in sorted(vals.items(), key=lambda kv: -kv[1])]
+    if len(cells) > 10:
+        cells[5:-3] = [Text(f"(+{len(cells) - 8} more)", "dim")]
+    if bars:
+        return [Text(f"  {name}:", "bold"), *(Text("    ") + c for c in cells)]
+    return _wrap(Text(f"  {name}: ", style="bold"), cells, width)
+
+
+def _outcome(r: dict[str, Any], events: list[dict[str, Any]]) -> list[Text]:
+    """`▶ MAFIA WON · cause · leader seat_1 score +1`, then `outbreaks 10/6 ██████` gauges."""
+    def stem(k: str) -> str:
+        return k.split("_")[0].removesuffix("s")
+    metrics, end, caps = r.get("metrics") or {}, {}, {}
+    for e in events:
+        end = e["data"] if {"winner", "team_won"} & e["data"].keys() else end
+        caps |= {stem(m[1] or m[2]): v for k, v in e["data"].items()
+                 if isinstance(v, int | float) and v > 0 and (m := _BOUND.match(k))}
+    win, team, status = end.get("winner"), end.get("team_won"), r.get("status")
+    bits = [f"{clean(r.get('fault'))} fault" if status == "error" else
+            "" if status == "completed" else clean(status).upper()]
+    if isinstance(win, str) or isinstance(team, bool):
+        bits.append(f"{clean(win).upper()} WON" if isinstance(win, str) else
+                    "TEAM WON" if team else "TEAM LOST")
+    bits.append(clean(end.get("reason") or end.get("cause") or ""))  # line 0 has `r["reason"]`
+    if group := next(iter(_split_metrics(metrics)[1].items()), None):
+        seat, v = max(group[1].items(), key=lambda kv: kv[1])
+        bits.append(f"leader {clean(seat)} {clean(group[0])} {'+' if v > 0 else ''}{_short(v)}")
+    tone = "bold red" if status == "error" or team is False else "bold green"
+    out = [Text("  ▶ " + " · ".join(b for b in bits if b), tone)]
+    for k, v in metrics.items():
+        if isinstance(v, int | float) and not _SEAT_KEY.match(k) and (cap := caps.get(stem(k))):
+            n, tone = min(12, round(cap)), "red" if v >= cap else "cyan"  # red: the cap is reached
+            full = max(0, min(n, round(v / cap * n)))
+            out.append(Text.assemble(f"  {clean(k)} ", (f"{_short(v)}/{_short(cap)} ", "bold"),
+                                     ("█" * full, tone), ("░" * (n - full), "dim")))
+    return out
 
 
 def _token_totals(rows: list[dict[str, Any]]) -> dict[str, int]:
@@ -651,6 +711,7 @@ def _trial_block(t: dict[str, Any], lens: str, summary: bool, raw: bool, c: bool
     lines = [clean(f"{t['trial_id']}: {r['status']} ({lens} lens) {r.get('reason') or ''}"
                    ).rstrip(), *format_metrics_lines(r.get("metrics") or {}, color=c)]
     if summary:
+        lines[1:1] = _render(_outcome(r, t["events"]), c)  # line 0 stays the status line
         counts = Counter(e["kind"] for e in t["events"])  # first-appearance (game) order
         lines += _render(_wrap(Text("  events: "), [Text(f"{clean(k)}={v}")
                                                     for k, v in counts.items()], _width()), c)

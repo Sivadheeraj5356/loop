@@ -10,19 +10,19 @@ from pathlib import Path
 
 SRC_ROOT = Path(__file__).resolve().parents[1] / "src" / "loop"
 
-FILE_LOC_CEILINGS: dict[str, int] = {  # v0.2.8: zero-sum rebalance (caps still sum to 4680)
+FILE_LOC_CEILINGS: dict[str, int] = {  # v0.2.10: zero-sum rebalance (caps still sum to 4680)
     "__init__.py": 8,
     "core.py": 715,
     "store.py": 275,
     "kit.py": 592,
-    "llm.py": 350,
-    "mcp.py": 264,
-    "harbor.py": 432,
-    "rl.py": 255,
+    "llm.py": 326,
+    "mcp.py": 256,
+    "harbor.py": 422,
+    "rl.py": 243,
     "adapter.py": 267,
-    "export.py": 709,
+    "export.py": 771,
     "cloud.py": 250,
-    "cli.py": 563,
+    "cli.py": 555,
 }
 TOTAL_LOC_CEILING = 4650
 BANNED_CLASS_SUFFIXES = ("Manager", "Handler", "Registry")

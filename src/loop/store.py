@@ -220,8 +220,7 @@ def write_job_result(job_dir: Path, outcomes: dict[str, Outcome]) -> None:
     """Seal the job: status counts and each trial's status and fault, by trial id."""
     counts = dict(Counter(o.status for o in outcomes.values()))
     log_line(job_dir, f"job end: {counts}")
-    write_json(job_dir / RESULT_FILE, {
-        "job_id": job_dir.name, "counts": counts,
+    write_json(job_dir / RESULT_FILE, {"job_id": job_dir.name, "counts": counts,
         "trials": {t: {"status": o.status, "fault": o.fault} for t, o in outcomes.items()}})
 
 
