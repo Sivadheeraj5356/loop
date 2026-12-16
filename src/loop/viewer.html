@@ -32,10 +32,10 @@ button.ghost:hover{color:var(--t1);border-color:var(--line)}
 .pill.good{border-color:var(--ok);color:var(--ok)}.pill.bad{border-color:var(--err);color:var(--err);font-weight:650}
 .pill.dim,.dim{color:var(--t3)}
 .strip{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:9px 0;border-bottom:1px solid var(--line)}
+.strip .pill{max-width:min(520px,100%);overflow:hidden;text-overflow:ellipsis}
 .strip .hl{max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;background:transparent;border-color:var(--line)}
 .tile{display:inline-flex;gap:6px;align-items:baseline;padding:2px 9px;border-radius:7px;background:var(--s2);border:1px solid var(--line);white-space:nowrap}
 .tile .k{color:var(--t3);font-size:11px}.tile .v{font-size:14px;font-weight:650}
-.stand{display:inline-flex;gap:5px;align-items:center;flex-wrap:wrap}.stand .k{color:var(--t3);font-size:11px}
 .rules{margin-top:8px}
 .section{margin-top:10px;background:var(--s1);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
 .block-h{font-size:11px;font-weight:650;text-transform:uppercase;letter-spacing:.05em;color:var(--t3);margin:2px 0 5px}
@@ -114,6 +114,87 @@ details.tool summary::before{content:"▸";color:var(--t3)}details.tool[open] su
 .toast{position:fixed;bottom:16px;right:16px;background:var(--accent);color:#fff;padding:7px 13px;border-radius:8px;opacity:0;transition:opacity .2s;pointer-events:none}
 .toast.show{opacity:1}
 @media (max-width:900px){.sparks{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.hero{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);gap:18px;margin-top:10px;padding:14px 16px;border:1px solid var(--line);border-radius:12px;background:linear-gradient(135deg,var(--s1),var(--s2))}
+.hero.solo{grid-template-columns:1fr}
+.hero.tone-good{border-left:4px solid var(--pos)}.hero.tone-bad{border-left:4px solid var(--neg)}.hero.tone-warn{border-left:4px solid var(--warn)}
+.hero-k{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--t3)}
+.hero-t{font-size:27px;font-weight:800;letter-spacing:-.01em;margin:6px 0 2px;line-height:1.15;overflow-wrap:anywhere}
+.hero-t.good{color:var(--pos)}.hero-t.bad{color:var(--neg)}.hero-t.warn{color:var(--warn)}
+.hero-s{color:var(--t2);font-size:13px;overflow-wrap:anywhere}
+.kpis{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;align-items:center}
+.gauge{display:inline-flex;gap:7px;align-items:center;padding:3px 10px;border-radius:99px;background:var(--s3);border:1px solid var(--line);white-space:nowrap;font-size:12px}
+.gauge .k{color:var(--t3)}.gauge b{font-weight:700}
+.gauge.hot{border-color:var(--neg)}.gauge.hot b{color:var(--neg)}
+.segs{display:inline-flex;gap:2px}.segs i{width:9px;height:9px;border-radius:2px;background:var(--line)}
+.segs i.on{background:var(--c,var(--accent))}.gauge.hot .segs i.on{background:var(--neg)}
+.meter{display:inline-block;position:relative;width:78px;height:8px;border-radius:4px;background:var(--line);overflow:hidden;vertical-align:middle}
+.meter i{position:absolute;left:0;top:0;bottom:0;border-radius:4px;background:var(--c,var(--accent))}
+.versus{display:inline-flex;width:90px;height:9px;border-radius:4px;overflow:hidden;background:var(--line)}
+.versus i{display:block;height:100%}
+.hero-stand{min-width:0}
+.hero-stand .row{gap:4px}
+.hero-stand button.ghost.on{color:var(--accent);border-color:var(--accent)}
+.sbars{display:grid;grid-template-columns:auto auto minmax(60px,1fr) auto;gap:5px 9px;align-items:center;margin-top:6px}
+.sbars .rank{font-size:13px;text-align:center;min-width:24px;color:var(--t3)}
+.sbars .lead{font-weight:800}.sbars .seat-tag.lead{box-shadow:0 0 0 2px var(--pos)}
+.sbars .more{grid-column:1/-1;justify-self:start}
+.zbar.one::before{display:none}
+.stage{position:relative}
+.stage-h{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:6px}
+.flash{padding:6px 11px;border-radius:8px;font-weight:700;margin:4px 0 8px;background:var(--chg);border:1px solid var(--accent);animation:pop .45s ease-out}
+.flash.bad{background:rgba(244,63,94,.14);border-color:var(--neg)}.flash.good{background:rgba(34,197,94,.13);border-color:var(--pos)}
+@keyframes pop{from{transform:scale(.97);opacity:.3}to{transform:none;opacity:1}}
+@keyframes glow{from{background:var(--hot)}to{background:transparent}}
+.stage-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px}
+.ladder .lrow{display:grid;grid-template-columns:minmax(96px,1.1fr) 1fr 1fr 64px;gap:8px;align-items:center;padding:5px 6px;border-bottom:1px solid var(--line);border-radius:6px}
+.ladder .lrow.hd{color:var(--t3);font-size:11px;text-transform:uppercase;letter-spacing:.05em;border:none}
+.ladder .lrow.hit{animation:glow 1.2s ease-out}
+.ladder .quote{display:flex;gap:5px;align-items:center}.ladder .bids b{color:var(--pos)}.ladder .offers b{color:var(--neg)}
+.ladder .last{text-align:right;font-weight:700}
+.suit{font-size:17px;line-height:1;margin-right:5px;color:var(--t1)}.suit.red{color:#ef4444}
+.lsuit{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
+.seat-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:8px}
+.scard{background:var(--s2);border:1px solid var(--line);border-radius:9px;padding:7px 9px;display:flex;flex-direction:column;gap:5px;min-width:0}
+.scard.me{border-color:var(--priv)}.scard.hit{animation:glow 1.2s ease-out}
+.scard .top{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.hold{display:flex;gap:6px;flex-wrap:wrap;font-size:12px}.hchip{display:inline-flex;align-items:center;gap:2px}
+.bline{display:grid;grid-template-columns:64px 1fr auto;gap:6px;align-items:center;font-size:11.5px;color:var(--t3)}
+.ring{position:relative;height:380px;margin:4px 0}
+.ring-c{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:min(300px,34%);text-align:center;display:flex;flex-direction:column;gap:6px;align-items:center}
+.phase{font-size:15px;font-weight:800;padding:4px 14px;border-radius:99px;background:var(--s3);border:1px solid var(--line)}
+.phase.night{background:#1e1b4b;color:#c7d2fe;border-color:#4338ca}.phase.vote{border-color:var(--warn);color:var(--warn)}.phase.over{border-color:var(--pos);color:var(--pos)}
+.tally{display:grid;grid-template-columns:auto 1fr auto;gap:3px 6px;align-items:center;width:100%;font-size:11.5px}
+.mcard{position:absolute;transform:translate(-50%,-50%);width:158px;background:var(--s2);border:1px solid var(--line);border-radius:10px;padding:6px 8px;display:flex;flex-direction:column;gap:3px;font-size:11.5px}
+.mcard.dead{opacity:.5;background:var(--s1)}.mcard.dead .seat-tag{filter:grayscale(1)}
+.mcard.hit{animation:glow 1.4s ease-out;opacity:1}
+.mcard .top{display:flex;gap:5px;align-items:center;flex-wrap:wrap}
+.life{font-size:13px;color:var(--pos)}.mcard.dead .life{color:var(--neg)}
+.role{font-size:10.5px;font-weight:700;padding:0 6px;border-radius:99px;border:1px solid var(--line);color:var(--t2);text-transform:uppercase;letter-spacing:.04em}
+.role.mafia{border-color:var(--neg);color:var(--neg)}.role.doctor{border-color:var(--pos);color:var(--pos)}.role.detective{border-color:var(--accent);color:var(--accent)}
+.bubble{background:var(--s3);border-radius:8px;padding:2px 7px;color:var(--t2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cause{color:var(--neg);font-weight:600}
+.map{width:100%;height:auto;display:block;max-height:380px}
+.map text{fill:var(--t2);font-size:11px;font-family:ui-monospace,Menlo,monospace}
+.map .edge{stroke:var(--line);stroke-width:2}.map .edge.x{stroke-dasharray:5 5}
+.map .ob{fill:none;stroke:var(--neg);stroke-width:3;animation:ring 1s ease-out infinite}
+.map .inf{fill:none;stroke-width:2;stroke-dasharray:3 3}
+@keyframes ring{from{stroke-opacity:1;stroke-width:6}to{stroke-opacity:.15;stroke-width:1}}
+.map .pawn text{fill:#fff;font-size:9px;font-weight:800;font-family:system-ui,sans-serif}
+.map .lab text{fill:#111;font-size:12px;font-weight:800;font-family:system-ui,sans-serif}
+.cure{display:inline-flex;align-items:center;gap:5px;padding:3px 10px;border-radius:99px;border:1px solid var(--line);font-size:12px;background:var(--s3)}
+.cure i{width:10px;height:10px;border-radius:50%;border:2px solid var(--c)}.cure.done{border-color:var(--c);font-weight:700}.cure.done i{background:var(--c)}
+.legend-row{display:flex;flex-wrap:wrap;gap:6px 14px;margin-top:6px;font-size:12px;color:var(--t2)}
+.legend-row>span{display:inline-flex;gap:5px;align-items:center}
+.card{display:inline-block;padding:1px 6px;border-radius:5px;border:1px solid var(--c);color:var(--t1);font-size:11.5px}
+.booths{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px}
+.booth{background:var(--s2);border:1px solid var(--line);border-radius:10px;padding:8px 10px;display:flex;flex-direction:column;gap:6px;align-items:flex-start;min-height:92px}
+.booth.me{border-color:var(--priv)}.booth.hit{animation:glow 1.2s ease-out}
+.shout{font-size:22px;font-weight:900;letter-spacing:-.01em;color:var(--warn)}.shout.quiet{font-size:13px;font-weight:500;color:var(--t3)}
+.booth.hit .shout{animation:pop .4s ease-out}
+.handbars .meter,.tally .meter{width:100%}
+.handbars{display:grid;grid-template-columns:auto 1fr auto;gap:4px 8px;align-items:center;font-size:12px;margin-top:8px;max-width:520px}
+@media (max-width:900px){.hero,.stage-grid{grid-template-columns:1fr}.ring{height:auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px}.ring .mcard,.ring .ring-c{position:static;transform:none;width:auto}.ring .ring-c{grid-column:1/-1;order:-1}}
+@media (prefers-reduced-motion:reduce){.flash,.ladder .lrow.hit,.scard.hit,.mcard.hit,.booth.hit,.booth.hit .shout,.map .ob{animation:none}}
 </style>
 </head>
 <body>
@@ -133,9 +214,9 @@ details.tool summary::before{content:"▸";color:var(--t3)}details.tool[open] su
       <button id="theme-btn" title="Toggle light or dark theme" aria-label="Toggle theme">◐ dark</button>
     </div>
   </header>
+  <section id="hero" class="hero" aria-label="Result"></section>
   <section id="strip" class="strip" aria-label="Executive summary"></section>
   <div id="rules" class="section rules" hidden></div>
-  <div id="reason-slot"></div>
   <nav class="tabbar" id="main-tabs">
     <button data-tab="timeline" class="on">Timeline</button>
     <button data-tab="metrics" id="metrics-tab">Metrics</button>
@@ -146,13 +227,13 @@ details.tool summary::before{content:"▸";color:var(--t3)}details.tool[open] su
     <div class="section scrub">
       <div class="row">
         <button id="all-btn" class="on">All</button>
-        <button id="prev-btn" title="Previous tick (Left arrow)" aria-label="Previous tick">&larr;</button>
-        <button id="play-btn" title="Play / Pause (Space)">Play</button>
-        <button id="next-btn" title="Next tick (Right arrow)" aria-label="Next tick">&rarr;</button>
+        <button id="prev-btn" title="Previous step (Left arrow)" aria-label="Previous step">&larr;</button>
+        <button id="play-btn" title="Play / Pause (Space)" aria-label="Play or pause the replay">▶ Play</button>
+        <button id="next-btn" title="Next step (Right arrow)" aria-label="Next step">&rarr;</button>
         <input id="tick-range" type="range" min="0" max="0" value="0" aria-label="Tick">
         <span id="tick-label" class="pill">All ticks</span>
         <select id="speed-sel" aria-label="Playback speed">
-          <option value="1200">0.5x</option><option value="650" selected>1x</option><option value="280">2x</option>
+          <option value="700" selected>1×</option><option value="350">2×</option><option value="175">4×</option>
         </select>
       </div>
       <div class="row">
@@ -162,6 +243,8 @@ details.tool summary::before{content:"▸";color:var(--t3)}details.tool[open] su
         <button id="group-btn" class="on" title="Fold bursts of same-kind events (g)">Group bursts</button>
       </div>
     </div>
+    <div id="stage" class="section stage" hidden></div>
+    <svg id="svg-ns" width="0" height="0" aria-hidden="true" style="position:absolute"></svg>
     <div id="chart-section" class="section charts" hidden>
       <div class="chart-head"><span class="block-h" id="chart-title">Trajectory</span><span id="chart-legend" class="legend"></span></div>
       <canvas id="chart-main" height="130" aria-label="Primary trajectory chart"></canvas>
@@ -272,11 +355,20 @@ function seatColor(s) {
   return i < PALETTE.length ? PALETTE[i] : `hsl(${Math.round(i * 137.508) % 360} 60% ${i % 2 ? 40 : 56}%)`;
 }
 const orderSeats = keys => keys.slice().sort((a, b) => SEATS.indexOf(a) - SEATS.indexOf(b));
-function chaptersOf(events) {
+// Chapters: one per tick; with a stage, every beat (a trade, a shout, an outbreak) is a frame too.
+function chaptersOf(events, beat) {
   const list = [{label: "setup", tick: false, events: []}];
+  let base = "";
   for (const e of events) {
-    if (e.kind === "tick" && isObj(e.data) && e.data.tick !== undefined) list.push({label: "tick " + e.data.tick, tick: true, events: [e]});
-    else list[list.length - 1].events.push(e);
+    const cur = list[list.length - 1];
+    if (e.kind === "tick" && isObj(e.data) && e.data.tick !== undefined) {
+      base = "tick " + e.data.tick;
+      list.push({label: base, tick: true, events: [e]});
+    } else if (beat && beat(e)) {
+      const label = (base ? base + " · " : "") + e.kind + (actorOf(e) !== "system" ? " " + actorOf(e) : "");
+      if (cur.tick && !cur.beat) { cur.label = label; cur.beat = true; cur.events.push(e); }
+      else list.push({label, tick: false, beat: true, events: [e]});
+    } else cur.events.push(e);
   }
   return list.filter(c => c.events.length > 0);
 }
@@ -589,6 +681,7 @@ function renderTimeline() {
   allBtn.classList.toggle("on", activeTick === null);
   const ticks = CHAPS.filter(c => c.tick).length;
   tickLabel.textContent = activeTick === null ? `All ticks (${ticks})` : `${CHAPS[activeTick].label} · ${activeTick + 1}/${CHAPS.length}`;
+  renderStage();
   drawCharts();
 }
 
@@ -675,13 +768,6 @@ function headlineProse(t) {
   }
   return null;
 }
-function standingsMini(pre, rows) {
-  const s = el("span", "stand");
-  s.append(el("span", "k", pre));
-  for (const r of rows.slice(0, 5)) { const it = el("span", "sitem"); it.append(seatTag(r.seat), el("span", "num " + signCls(r.v), signed(r.v))); s.append(it); }
-  if (rows.length > 5) s.append(el("span", "dim", `+${rows.length - 5}`));
-  return s;
-}
 function renderStrip(t) {
   const strip = $("strip"), st = (t.outcome && t.outcome.status) || "unsealed";
   strip.replaceChildren(el("span", "badge st-" + (/^[a-z]+$/.test(st) ? st : "unsealed"), st));
@@ -702,8 +788,6 @@ function renderStrip(t) {
     p.title = MM.inv.map(i => `${i.ok ? "✓" : "✗"} ${i.k} = ${fmtVal(i.v)}`).join("\n");
     strip.append(p);
   }
-  const first = MM.stand.entries().next();
-  if (!first.done) strip.append(standingsMini(first.value[0], first.value[1]));
   for (const [seat, m] of TALLY) {
     const p = el("span", "pill");
     p.append(seatTag(seat), document.createTextNode([...m].map(([k, n]) => `${k} ×${n}`).join(" · ")));
@@ -970,6 +1054,481 @@ function renderAgent(t) {
   tab.textContent = `Agent · ${n} turn${n === 1 ? "" : "s"}`;
 }
 
+// ------------------------------------------------------------------ stages: show, don't tell
+// A stage folds the lens-visible events up to the scrubber's position into a live board. It is
+// progressive enhancement: it activates only when the trial's own event shapes match.
+const dd = e => isObj(e.data) ? e.data : {};
+const human = s => String(s).replace(/[_.]+/g, " ").replace(/^./, c => c.toUpperCase());
+const SUIT = {spades: "♠\uFE0E", clubs: "♣\uFE0E", diamonds: "♦\uFE0E", hearts: "♥\uFE0E"};  // text, not emoji
+const STRAIN = {yellow: "#eab308", blue: "#3b82f6", red: "#ef4444"};
+const CITY = {london: ["blue", 90, 60], paris: ["blue", 255, 45], atlanta: ["blue", 105, 165], new_york: ["blue", 250, 140],
+  seoul: ["red", 515, 45], tokyo: ["red", 530, 140], bangkok: ["red", 665, 175], sydney: ["red", 645, 282],
+  mexico_city: ["yellow", 230, 240], miami: ["yellow", 105, 278], lima: ["yellow", 315, 305], sao_paulo: ["yellow", 465, 238]};
+const SVG_NS = document.getElementById("svg-ns").namespaceURI;  // read from the DOM: no URL literal here
+let STAGE = null, standKey = null, standOpen = false;
+function svgEl(tag, attrs, text) {
+  const n = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs || {})) n.setAttribute(k, String(v));
+  if (text !== undefined) n.textContent = String(text);
+  return n;
+}
+function suitEl(s) { const g = el("span", "suit" + (s === "hearts" || s === "diamonds" ? " red" : ""), SUIT[s] || s); g.title = s; return g; }
+function meter(frac, color) {
+  const m = el("span", "meter"), i = el("i");
+  i.style.width = Math.max(0, Math.min(1, frac)) * 100 + "%";
+  if (color) m.style.setProperty("--c", color);
+  m.append(i);
+  return m;
+}
+function gauge(label, v, max, danger, color) {
+  const g = el("span", "gauge" + (danger && max > 0 && v / max >= 0.67 ? " hot" : ""));
+  g.append(el("span", "k", label));
+  if (max > 0 && max <= 12) {
+    const segs = el("span", "segs");
+    if (color) segs.style.setProperty("--c", color);
+    for (let i = 0; i < max; i++) segs.append(el("i", i < v ? "on" : ""));
+    g.append(segs);
+  } else if (max > 0) g.append(meter(v / max, color));
+  g.append(el("b", "num", `${fmtNum(v)}/${fmtNum(max)}`));
+  return g;
+}
+function signedBar(v, max) {  // centred when values can be negative
+  const bar = el("div", "zbar"), fill = el("i"), pct = max > 0 ? Math.abs(v) / max * 50 : 0;
+  fill.style.left = (v >= 0 ? 50 : 50 - pct) + "%"; fill.style.width = Math.max(pct, 0.6) + "%";
+  fill.style.background = v >= 0 ? "var(--pos)" : "var(--neg)";
+  bar.append(fill);
+  return bar;
+}
+function bline(label, v, max, prefix) {
+  const r = el("div", "bline");
+  r.append(el("span", "", label), signedBar(v, max), el("b", "num " + signCls(v), (v > 0 ? "+" : v < 0 ? "−" : "") + (prefix || "") + fmtNum(Math.abs(v))));
+  return r;
+}
+const maxAbs = vals => { let m = 1e-9; for (const v of vals) if (typeof v === "number" && Math.abs(v) > m) m = Math.abs(v); return m; };
+const lastOf = (beats, kind) => beats.filter(e => e.kind === kind).pop();
+
+const FIGGIE = {
+  title: "Trading floor · order book",
+  test: evs => evs.some(e => (e.kind === "book" && isObj(dd(e).bids)) || (e.kind === "trade" && has(SUIT, dd(e).suit))),
+  beat: e => e.kind === "quote" || e.kind === "trade" || e.kind === "round.settled",
+  init: () => ({book: {bids: {}, offers: {}}, last: {}, flow: {}, net: {}, hands: {}, cash: {}, trades: 0, pot: null, settled: null}),
+  apply(st, e, d) {
+    if (e.kind === "table.open") st.pot = d.pot;
+    else if (/hand/.test(e.kind) && isObj(d.hand) && e.seat) { st.hands[e.seat] = d.hand; if (typeof d.cash === "number") st.cash[e.seat] = d.cash; }
+    else if (e.kind === "book") st.book = {bids: {...(isObj(d.bids) ? d.bids : {})}, offers: {...(isObj(d.offers) ? d.offers : {})}};
+    else if (e.kind === "quote" && has(SUIT, d.suit)) {
+      if (d.kind === "bid" || d.kind === "offer") st.book[d.kind + "s"][d.suit] = [d.seat, d.price];
+      else for (const side of ["bids", "offers"]) { const q = st.book[side][d.suit]; if (isPair(q) && q[0] === d.seat) delete st.book[side][d.suit]; }
+    } else if (e.kind === "trade" && has(SUIT, d.suit)) {
+      st.trades++; st.last[d.suit] = d.price;
+      st.flow[d.buyer] = (st.flow[d.buyer] || 0) - d.price; st.flow[d.seller] = (st.flow[d.seller] || 0) + d.price;
+      for (const [s, n] of [[d.buyer, 1], [d.seller, -1]]) { st.net[s] = st.net[s] || {}; st.net[s][d.suit] = (st.net[s][d.suit] || 0) + n; }
+      st.book = {bids: {}, offers: {}};  // a trade clears every standing quote
+    } else if (e.kind === "round.settled") { st.settled = d; if (isObj(d.hands)) Object.assign(st.hands, d.hands); }
+  },
+  render(st, beats) {
+    const box = el("div"), tape = lastOf(beats, "trade"), quote = lastOf(beats, "quote");
+    if (tape) {
+      const d = dd(tape), f = el("div", "flash good");
+      f.append(seatTag(d.buyer), document.createTextNode(" bought "), suitEl(d.suit), document.createTextNode(` @ $${fmtNum(d.price)} from `), seatTag(d.seller));
+      box.append(f);
+    }
+    if (st.settled) box.append(el("div", "flash", `Round settled · goal suit ${SUIT[st.settled.goal_suit] || ""} ${st.settled.goal_suit} (${st.settled.goal_suit_count} cards) · majority bonus → ${(st.settled.majority_winners || []).join(", ") || "none"}`));
+    const grid = el("div", "stage-grid"), ladder = el("div", "ladder"), hd = el("div", "lrow hd");
+    hd.append(el("span", "", "suit"), el("span", "", "best bid"), el("span", "", "best ask"), el("span", "", "last"));
+    ladder.append(hd);
+    for (const s of Object.keys(SUIT)) {
+      const hit = (tape && dd(tape).suit === s) || (quote && dd(quote).suit === s);
+      const row = el("div", "lrow" + (hit ? " hit" : "")), name = el("span", "lsuit");
+      name.append(suitEl(s), el("span", "", s));
+      if (st.settled && st.settled.goal_suit === s) name.append(el("span", "pill good", "★ goal"));
+      row.append(name);
+      for (const side of ["bids", "offers"]) {
+        const q = st.book[side][s], c = el("span", "quote " + side);
+        if (isPair(q)) c.append(seatTag(q[0]), el("b", "num", "$" + fmtNum(q[1]))); else c.append(el("span", "dim", "—"));
+        row.append(c);
+      }
+      row.append(el("span", "num last", st.last[s] === undefined ? "—" : "$" + fmtNum(st.last[s])));
+      ladder.append(row);
+    }
+    ladder.append(el("div", "legend-row", `pot $${fmtNum(st.pot ?? 0)} · ${st.trades} trade${st.trades === 1 ? "" : "s"}`));
+    const cards = el("div", "seat-cards"), pnl = st.settled && isObj(st.settled.pnl) ? st.settled.pnl : null;
+    const top = maxAbs(pnl ? Object.values(pnl) : Object.values(st.flow));
+    for (const s of SEATS) {
+      const c = el("div", "scard" + (s === LENS_SEAT ? " me" : "") + (tape && [dd(tape).buyer, dd(tape).seller].includes(s) ? " hit" : ""));
+      const head = el("div", "top"), hold = el("div", "hold"), h = st.hands[s], net = st.net[s] || {};
+      head.append(seatTag(s));
+      if (typeof st.cash[s] === "number") head.append(el("span", "pill", "cash $" + fmtNum(st.cash[s])));
+      if (isObj(h)) for (const suit of Object.keys(SUIT)) { const x = el("span", "hchip"); x.append(suitEl(suit), el("b", "num", String(h[suit] ?? 0))); hold.append(x); }
+      else {
+        for (const suit of Object.keys(net)) if (net[suit]) { const x = el("span", "hchip num " + signCls(net[suit])); x.append(document.createTextNode((net[suit] > 0 ? "+" : "") + net[suit]), suitEl(suit)); hold.append(x); }
+        hold.append(el("span", "dim", "hand hidden" + (Object.values(net).some(Boolean) ? " · net traded" : "")));
+      }
+      c.append(head, hold, pnl ? bline("P&L", pnl[s] || 0, top, "$") : bline("trade cash", st.flow[s] || 0, top, "$"));
+      cards.append(c);
+    }
+    grid.append(ladder, cards);
+    box.append(grid);
+    return box;
+  },
+  banner(st) {
+    const pnl = st.settled && isObj(st.settled.pnl) ? Object.entries(st.settled.pnl).sort((a, b) => b[1] - a[1]) : [];
+    if (!pnl.length) return null;
+    const g = st.settled.goal_suit;
+    return {title: `FIGGIE · ${pnl[0][0]} ${signed(pnl[0][1])}`, tone: "good",
+      sub: `Goal suit ${SUIT[g] || ""} ${g} · ${st.trades} trades · majority bonus → ${(st.settled.majority_winners || []).join(", ") || "none"}`};
+  },
+  kpis(st) {
+    const out = [];
+    if (st.settled) { const t = el("span", "gauge"); t.append(el("span", "k", "goal suit"), suitEl(st.settled.goal_suit), el("b", "", st.settled.goal_suit)); out.push(t); }
+    if (st.pot !== null) out.push(tile("pot", "$" + fmtNum(st.pot)));
+    out.push(tile("trades", st.trades));
+    return out;
+  },
+};
+
+const MAFIA = {
+  title: "Town circle",
+  test: evs => evs.some(e => e.kind === "phase.next" || (e.kind === "table.open" && Array.isArray(dd(e).alive) && has(dd(e), "phase"))),
+  beat: e => ["dawn", "votes", "phase.next", "game.over", "board.post", "investigation", "mafia.target"].includes(e.kind),
+  init: () => ({alive: new Set(SEATS), dead: {}, roles: {}, phase: "night", day: 1, tally: null, votes: null, said: {}, checks: {}, target: null, over: null, news: ""}),
+  apply(st, e, d) {
+    const out = (s, cause, role) => { if (!s) return; st.alive.delete(s); st.dead[s] = `${cause} · day ${d.day ?? st.day}`; if (role) st.roles[s] = role; };
+    if (e.kind === "table.open" || e.kind === "phase.next") {
+      if (Array.isArray(d.alive)) st.alive = new Set(d.alive);
+      if (d.phase) st.phase = d.phase;
+      if (d.day) st.day = d.day;
+      if (d.phase === "night") { st.tally = null; st.votes = null; st.said = {}; st.target = null; }
+    } else if (e.kind === "private.role" && e.seat) {
+      st.roles[e.seat] = d.role;
+      for (const p of Array.isArray(d.partners) ? d.partners : []) st.roles[p] = d.role;
+    } else if (e.kind === "dawn") { st.phase = "debate"; st.day = d.day || st.day; st.news = d.message || ""; out(d.died, "night kill", d.role); }
+    else if (e.kind === "board.post") st.said[e.seat || d.seat] = String(d.content || "");
+    else if (e.kind === "votes") {
+      st.tally = isObj(d.tally) ? d.tally : {}; st.votes = isObj(d.votes) ? d.votes : {};
+      st.news = d.eliminated ? `${d.eliminated} was voted out` : "nobody was voted out";
+      out(d.eliminated, "voted out", d.role);
+    } else if (e.kind === "investigation") st.checks[d.target] = d.alignment;
+    else if (e.kind === "mafia.target") st.target = d.target;
+    else if (e.kind === "game.over") {
+      st.over = d; st.phase = "over";
+      if (isObj(d.roles)) Object.assign(st.roles, d.roles);
+      if (Array.isArray(d.alive)) st.alive = new Set(d.alive);
+    }
+  },
+  render(st, beats) {
+    const ring = el("div", "ring"), mid = el("div", "ring-c"), hit = new Set(beats.flatMap(e => [e.seat, dd(e).died, dd(e).eliminated, dd(e).target]));
+    const label = {night: `🌙 Night ${st.day}`, debate: `💬 Debate · Day ${st.day}`, vote: `🗳️ Vote · Day ${st.day}`, over: `🏁 Game over · Day ${st.day}`}[st.phase] || human(st.phase);
+    mid.append(el("div", "phase " + st.phase, label));
+    if (st.over) mid.append(el("div", "flash " + (st.over.winner === "mafia" ? "bad" : "good"), `${String(st.over.winner).toUpperCase()} WIN · ${human(st.over.cause || "")}`));
+    else if (st.news) mid.append(el("div", "dim", st.news));
+    if (st.tally && Object.keys(st.tally).length) {
+      const t = el("div", "tally"), top = Math.max(1, ...Object.values(st.tally).filter(v => typeof v === "number"));
+      for (const [s, n] of Object.entries(st.tally).sort((a, b) => b[1] - a[1])) t.append(seatTag(s), meter(n / top, "var(--warn)"), el("b", "num", String(n)));
+      mid.append(el("div", "block-h", "vote tally"), t);
+    }
+    const alive = [...st.alive], known = s => st.roles[s];
+    const mafia = alive.filter(s => known(s) === "mafia").length, town = alive.filter(s => known(s) && known(s) !== "mafia").length;
+    mid.append(el("div", "dim", `${alive.length} alive` + (mafia + town ? ` · known: ${mafia} mafia, ${town} town` : "")));
+    ring.append(mid);
+    ring.classList.toggle("dense", SEATS.length > 12);
+    SEATS.forEach((s, i) => {
+      const a = -Math.PI / 2 + 2 * Math.PI * i / SEATS.length, dead = !st.alive.has(s);
+      const c = el("div", "mcard" + (dead ? " dead" : "") + (hit.has(s) ? " hit" : "")), top = el("div", "top");
+      c.style.left = (50 + 41 * Math.cos(a)) + "%"; c.style.top = (50 + 41 * Math.sin(a)) + "%";
+      top.append(el("span", "life", dead ? "✕" : "●"), seatTag(s));
+      top.append(el("span", "role " + (known(s) || ""), known(s) || "?"));
+      c.append(top);
+      if (dead) c.append(el("span", "cause", human(st.dead[s] || "out")));
+      if (st.checks[s]) c.append(el("span", "", "🔎 checked: " + st.checks[s]));
+      if (st.target === s && st.phase === "night") c.append(el("span", "cause", "🎯 night target"));
+      if (st.votes && st.votes[s]) c.append(el("span", "dim", "🗳️ → " + st.votes[s]));
+      if (st.said[s] && !dead) { const b = el("span", "bubble", "“" + st.said[s] + "”"); b.title = st.said[s]; c.append(b); }
+      ring.append(c);
+    });
+    if (SEATS.length > 12) ring.style.height = Math.min(900, 30 * SEATS.length + 200) + "px";
+    return ring;
+  },
+  banner(st) {
+    if (!st.over || !st.over.winner) return null;
+    const w = String(st.over.winner);
+    return {title: w === "draw" ? "DRAW" : `${w.toUpperCase()} WON · Day ${st.over.day ?? st.day}`, tone: w === "mafia" ? "bad" : "good", sub: human(st.over.cause || "")};
+  },
+  kpis(st) {
+    const lm = MM.m.living_mafia, lt = MM.m.living_town;
+    if (typeof lm !== "number" || typeof lt !== "number") return [];
+    const g = el("span", "gauge"), v = el("span", "versus"), m = el("i"), t = el("i");
+    m.style.cssText = `width:${lm / Math.max(1, lm + lt) * 100}%;background:var(--neg)`; t.style.cssText = `width:${lt / Math.max(1, lm + lt) * 100}%;background:var(--pos)`;
+    v.append(m, t);
+    g.append(el("span", "k", "living"), el("b", "neg", `${lm} Mafia`), v, el("b", "pos", `${lt} Town`));
+    return [g];
+  },
+};
+
+const PANDEMIC = {
+  title: "Disease network",
+  test: evs => evs.some(e => e.kind === "pandemic.open" || (e.kind === "round.end" && isObj(dd(e).positions) && isObj(dd(e).cubes))),
+  beat: e => ["infect", "outbreak", "round.end", "game.over", "auto.clear"].includes(e.kind) || (e.kind === "draw" && dd(e).epidemic === true)
+    || (e.kind === "action" && typeof dd(e).seat === "string" && typeof dd(e).kind === "string" && dd(e).kind !== "pass"),
+  init: () => ({cubes: {}, pos: {}, labs: [], cured: [], outbreaks: 0, limit: 6, rate: null, round: 1, maxRounds: null, links: [], roles: {}, burst: new Set(), hand: null, deck: null, over: null}),
+  apply(st, e, d) {
+    const add = (c, s, n) => { if (!c || !s) return; const m = st.cubes[c] = st.cubes[c] || {}; m[s] = Math.max(0, Math.min(3, (m[s] || 0) + n)); };
+    if (["pandemic.open", "round.end", "game.over"].includes(e.kind) && isObj(d.positions)) {
+      st.cubes = {};
+      for (const [c, m] of Object.entries(isObj(d.cubes) ? d.cubes : {})) if (isObj(m)) st.cubes[c] = {...m};
+      st.pos = {...d.positions}; st.labs = Array.isArray(d.labs) ? [...d.labs] : st.labs; st.cured = Array.isArray(d.cured) ? [...d.cured] : st.cured;
+      st.outbreaks = d.outbreaks ?? st.outbreaks; st.limit = d.outbreak_limit ?? st.limit; st.rate = d.infection_rate ?? st.rate;
+      st.round = d.round ?? st.round; st.maxRounds = d.max_rounds ?? st.maxRounds; st.deck = d.player_deck ?? st.deck;
+      if (Array.isArray(d.links)) st.links = d.links;
+      if (isObj(d.roles)) st.roles = d.roles;
+      if (e.kind === "game.over") st.over = d;
+    } else if (e.kind === "action" && typeof d.seat === "string" && typeof d.kind === "string") {
+      if (d.kind === "travel" && d.city) st.pos[d.seat] = d.city;
+      else if (d.kind === "treat") add(d.at, d.strain, -(d.removed || 0));
+      else if (d.kind === "build_station" && d.at && !st.labs.includes(d.at)) st.labs.push(d.at);
+      else if (d.kind === "cure" && d.strain && !st.cured.includes(d.strain)) st.cured.push(d.strain);
+    } else if (e.kind === "auto.clear") add(d.city, d.strain, -3);
+    else if (e.kind === "infect") { st.burst = new Set(); add(d.city, d.strain, d.cubes || 1); }
+    else if (e.kind === "outbreak") {
+      st.outbreaks = d.total ?? st.outbreaks + 1;
+      st.burst.add(d.city);
+      for (const [a, b] of st.links) { const nb = a === d.city ? b : b === d.city ? a : null; if (nb && !st.burst.has(nb)) add(nb, d.strain, 1); }
+    } else if (e.kind === "private.hand" && Array.isArray(d.hand) && e.seat === LENS_SEAT) st.hand = d.hand;
+  },
+  render(st, beats) {
+    const box = el("div"), obs = beats.filter(e => e.kind === "outbreak").map(e => dd(e).city), inf = beats.filter(e => e.kind === "infect");
+    const act = lastOf(beats, "action"), epi = beats.some(e => e.kind === "draw");
+    if (st.over) box.append(el("div", "flash " + (st.over.team_won ? "good" : "bad"), st.over.team_won ? "🏆 All strains cured: the team wins" : "☠ " + human(st.over.reason || "the world was lost")));
+    else if (obs.length) box.append(el("div", "flash bad", `💥 Outbreak: ${obs.map(human).join(" → ")} · ${st.outbreaks}/${st.limit}`));
+    else if (epi) box.append(el("div", "flash bad", "⚠ Epidemic: the infection rate rises"));
+    else if (inf.length) box.append(el("div", "flash", inf.map(e => `+${dd(e).cubes} ${dd(e).strain} → ${human(dd(e).city)}`).join(" · ")));
+    else if (act) { const d = dd(act); box.append(el("div", "flash", `${d.seat} (${d.role || "?"}) ${d.kind.replace("_", " ")} ${human(d.city || d.strain || d.at || "")}`.trim())); }
+    const k = el("div", "kpis");
+    for (const s of Object.keys(STRAIN)) {
+      const done = st.cured.includes(s), p = el("span", "cure" + (done ? " done" : ""));
+      p.style.setProperty("--c", STRAIN[s]);
+      p.append(el("i"), document.createTextNode(s + (done ? " ✓ cured" : " · uncured")));
+      k.append(p);
+    }
+    k.append(gauge("outbreaks", st.outbreaks, st.limit, true));
+    if (st.rate !== null) k.append(tile("infection rate", st.rate));
+    k.append(tile("round", st.round + (st.maxRounds ? "/" + st.maxRounds : "")));
+    if (st.deck !== null) k.append(tile("player deck", st.deck));
+    box.append(k, this.map(st, obs, inf));
+    const leg = el("div", "legend-row");
+    for (const s of SEATS) { const it = el("span"); it.append(seatTag(s), document.createTextNode(`${st.roles[s] || ""} @ ${human(st.pos[s] || "?")}`)); leg.append(it); }
+    leg.append(el("span", "dim", "+ research station · ■ disease cubes (1–3) · dashed: links between regions"));
+    box.append(leg);
+    if (st.hand) {
+      const h = el("div", "legend-row");
+      h.append(el("b", "", "your hand:"));
+      for (const c of st.hand) { const x = el("span", "card", human(c)); x.style.setProperty("--c", STRAIN[(CITY[c] || [])[0]] || "var(--line)"); h.append(x); }
+      box.append(h);
+    }
+    return box;
+  },
+  map(st, obs, inf) {
+    const names = [...new Set([...Object.keys(CITY), ...Object.keys(st.cubes), ...Object.values(st.pos), ...st.links.flat()])];
+    const at = {}, region = c => (CITY[c] || [])[0];
+    names.forEach((c, i) => { at[c] = CITY[c] ? [CITY[c][1], CITY[c][2]] : [40 + (i % 12) * 60, 322]; });
+    const svg = svgEl("svg", {viewBox: "0 0 760 340", class: "map", role: "img"});
+    svg.append(svgEl("title", {}, "Disease network: cities, cubes, stations and specialists"));
+    for (const [s, color] of Object.entries(STRAIN)) {
+      const pts = names.filter(c => region(c) === s).map(c => at[c]);
+      if (!pts.length) continue;
+      const cx = pts.reduce((a, p) => a + p[0], 0) / pts.length, cy = pts.reduce((a, p) => a + p[1], 0) / pts.length;
+      const rx = Math.max(...pts.map(p => Math.abs(p[0] - cx))) + 48, ry = Math.max(...pts.map(p => Math.abs(p[1] - cy))) + 34;
+      svg.append(svgEl("ellipse", {cx, cy, rx, ry, fill: color, "fill-opacity": 0.06, stroke: color, "stroke-opacity": 0.25}));
+    }
+    for (const [a, b] of st.links) if (at[a] && at[b]) svg.append(svgEl("line", {x1: at[a][0], y1: at[a][1], x2: at[b][0], y2: at[b][1], class: "edge" + (region(a) !== region(b) ? " x" : "")}));
+    for (const c of names) {
+      const [x, y] = at[c], home = STRAIN[region(c)] || "#64748b", cubes = st.cubes[c] || {};
+      const g = svgEl("g", {}), hot = Object.values(cubes).some(n => n >= 3);
+      g.append(svgEl("title", {}, `${human(c)}: ` + (Object.entries(cubes).filter(([, n]) => n).map(([s, n]) => `${n} ${s}`).join(", ") || "clean")));
+      if (obs.includes(c)) g.append(svgEl("circle", {cx: x, cy: y, r: 25, class: "ob"}));
+      for (const e of inf) if (dd(e).city === c) g.append(svgEl("circle", {cx: x, cy: y, r: 21, class: "inf", stroke: STRAIN[dd(e).strain] || home}));
+      g.append(svgEl("circle", {cx: x, cy: y, r: 14, fill: home, "fill-opacity": 0.22, stroke: hot ? "#ef4444" : home, "stroke-width": hot ? 3.5 : 2}));
+      g.append(svgEl("text", {x, y: y + 29, "text-anchor": "middle"}, human(c)));
+      const list = Object.entries(cubes).flatMap(([s, n]) => Array(Math.max(0, Math.min(3, n))).fill(s));
+      list.forEach((s, i) => g.append(svgEl("rect", {x: x - list.length * 5 + i * 10, y: y - 30, width: 8, height: 8, rx: 1.5, fill: STRAIN[s] || "#888", stroke: "#0008"})));
+      if (st.labs.includes(c)) {
+        const lab = svgEl("g", {class: "lab"});
+        lab.append(svgEl("rect", {x: x - 24, y: y - 20, width: 13, height: 13, rx: 3, fill: "#f8fafc", stroke: "#0f172a"}), svgEl("text", {x: x - 17.5, y: y - 9.5, "text-anchor": "middle"}, "+"));
+        g.append(lab);
+      }
+      SEATS.filter(s => st.pos[s] === c).forEach((s, i) => {
+        const p = svgEl("g", {class: "pawn"}), px = x + 20 + i * 13, py = y + 6 - (i % 2) * 12;
+        p.append(svgEl("title", {}, `${s} · ${st.roles[s] || "specialist"}`), svgEl("circle", {cx: px, cy: py, r: 8, fill: seatColor(s), stroke: "#0f172a", "stroke-width": 1.5}),
+          svgEl("text", {x: px, y: py + 3.2, "text-anchor": "middle"}, String(st.roles[s] || s).charAt(0).toUpperCase()));
+        g.append(p);
+      });
+      svg.append(g);
+    }
+    return svg;
+  },
+  banner(st) {
+    if (!st.over) return null;
+    const total = Object.keys(STRAIN).length;
+    if (st.over.team_won) return {title: `TEAM WON · ${st.cured.length}/${total} Cured`, tone: "good", sub: human(st.over.reason || "")};
+    const why = String(st.over.reason || "");
+    return {title: /outbreak/.test(why) ? `OUTBREAK LOSS · ${st.outbreaks}/${st.limit}` : `TEAM LOST · ${human(why || "world lost")}`, tone: "bad", sub: `${human(why)} · ${st.cured.length}/${total} cured · round ${st.round}`};
+  },
+  kpis(st) {
+    const g = el("span", "gauge"), segs = el("span", "segs");
+    for (const s of Object.keys(STRAIN)) { const i = el("i", st.cured.includes(s) ? "on" : ""); i.style.setProperty("--c", STRAIN[s]); i.title = s; segs.append(i); }
+    g.append(el("span", "k", "cures"), segs, el("b", "num", `${st.cured.length}/${Object.keys(STRAIN).length}`));
+    return [g, ...(st.rate !== null ? [tile("infection rate", st.rate)] : [])];
+  },
+};
+
+const PIT = {
+  title: "Open-outcry trading floor",
+  test: evs => evs.some(e => e.kind === "floor.open" && Array.isArray(dd(e).commodities)),
+  beat: e => ["shout", "cancel", "trade", "bell", "floor.close"].includes(e.kind),
+  init: () => ({comms: [], each: 9, open: {}, done: {}, hand: null, bell: null, closed: false, trades: 0}),
+  apply(st, e, d) {
+    if (e.kind === "floor.open") { st.comms = d.commodities; st.each = d.cards_each || st.each; }
+    else if ((e.kind === "hand" || e.kind === "hand.update") && e.private && isObj(d.hand)) st.hand = d.hand;
+    else if (e.kind === "shout" && d.seat) st.open[d.seat] = d.count;
+    else if (e.kind === "cancel") delete st.open[d.seat];
+    else if (e.kind === "trade" && Array.isArray(d.seats)) { st.trades++; for (const s of d.seats) { delete st.open[s]; st.done[s] = (st.done[s] || 0) + 1; } }
+    else if (e.kind === "bell") { st.bell = d; st.closed = true; }
+    else if (e.kind === "floor.close") st.closed = true;
+  },
+  render(st, beats) {
+    const box = el("div"), tr = lastOf(beats, "trade"), hit = new Set(beats.flatMap(e => [dd(e).seat, ...(Array.isArray(dd(e).seats) ? dd(e).seats : [])]));
+    if (st.bell) box.append(el("div", "flash good", `🔔 ${st.bell.seat} cornered ${st.bell.commodity}!`));
+    else if (st.closed) box.append(el("div", "flash", "Floor closed · no corner"));
+    else if (tr) {
+      const d = dd(tr), f = el("div", "flash good");
+      f.append(seatTag(d.seats[0]), document.createTextNode(" ⇄ "), seatTag(d.seats[1]), document.createTextNode(` · traded ${d.count} card${d.count === 1 ? "" : "s"}`));
+      box.append(f);
+    }
+    const booths = el("div", "booths");
+    for (const s of SEATS) {
+      const b = el("div", "booth" + (s === LENS_SEAT ? " me" : "") + (hit.has(s) ? " hit" : "")), n = st.open[s];
+      b.append(seatTag(s), n === undefined ? el("span", "shout quiet", st.closed ? "—" : "listening") : el("span", "shout", `“${n}!”`));
+      b.append(el("span", "dim", `⇄ ${st.done[s] || 0} trade${st.done[s] === 1 ? "" : "s"}`));
+      booths.append(b);
+    }
+    box.append(booths);
+    if (st.hand) {
+      const hb = el("div", "handbars");
+      for (const [c, n] of Object.entries(st.hand).sort((a, b) => b[1] - a[1])) hb.append(el("span", "", c), meter(n / st.each, n >= st.each ? "var(--pos)" : "var(--accent)"), el("b", "num", `${n}/${st.each}`));
+      box.append(el("div", "block-h", "your hand · race to " + st.each + " of one commodity"), hb);
+    }
+    const best = MM.stand.get("best_suit");
+    if (st.closed && best) {
+      const hb = el("div", "handbars");
+      for (const r of best) hb.append(seatTag(r.seat), meter(r.v / st.each, r.v >= st.each ? "var(--pos)" : "var(--accent)"), el("b", "num", `${fmtNum(r.v)}/${st.each}`));
+      box.append(el("div", "block-h", "final standings · best commodity"), hb);
+    }
+    return box;
+  },
+  banner(st) {
+    if (st.bell) return {title: `PIT · ${st.bell.seat} Cornered ${human(st.bell.commodity)}`, tone: "good"};
+    const best = MM.stand.get("best_suit");
+    return st.closed && best ? {title: `Floor Closed · Best ${best[0].seat} ${fmtNum(best[0].v)}/${st.each}`, tone: "warn"} : null;
+  },
+  kpis(st) {
+    const best = MM.stand.get("best_suit"), out = [];
+    if (best) out.push(gauge("best", best[0].v, st.each, false, "var(--pos)"));
+    out.push(tile("trades", st.trades));
+    return out;
+  },
+};
+const STAGES = [FIGGIE, MAFIA, PANDEMIC, PIT];
+
+function stageState(upto) {
+  const st = STAGE.init();
+  for (const e of TR.events) { if (e.seq > upto) break; STAGE.apply(st, e, dd(e)); }
+  return st;
+}
+function renderStage() {
+  const box = $("stage");
+  box.hidden = !STAGE;
+  if (!STAGE) return;
+  const ch = activeTick === null ? null : CHAPS[activeTick];
+  const upto = ch ? ch.events[ch.events.length - 1].seq : Infinity, beats = ch ? ch.events.filter(STAGE.beat) : [];
+  const head = el("div", "stage-h");
+  head.append(el("span", "block-h inline", STAGE.title), el("span", "pill", ch ? ch.label : "final state"));
+  if (LENS_SEAT) head.append(el("span", "pill dim", `what ${LENS_SEAT} could see`));
+  else head.append(el("span", "pill dim", "public: private hands and roles stay hidden"));
+  box.replaceChildren(head, STAGE.render(stageState(upto), beats));
+}
+
+// ------------------------------------------------------------------ result hero
+function contractName() {
+  const s = TR.events.find(e => e.kind === "trial.start");
+  return String((s && dd(s).contract) || String(D.job_id).replace(/^\d{8}-\d{6}-\d{6}-/, "") || "trial");
+}
+function outcomeBanner(status, fin) {
+  const o = TR.outcome || {}, reason = o.reason || "";
+  if (status === "error") return {title: `ERROR · ${o.fault || "unknown"} fault`, sub: reason, tone: "bad"};
+  if (status !== "completed") return {title: status.toUpperCase(), sub: reason, tone: "warn"};
+  const own = fin && STAGE.banner ? STAGE.banner(fin) : null;
+  if (own) return {sub: reason, ...own};
+  const end = [...TR.events].reverse().find(e => typeof dd(e).winner === "string" || typeof dd(e).team_won === "boolean");
+  if (end && typeof dd(end).winner === "string") return {title: `${dd(end).winner.toUpperCase()} WON`, sub: reason || human(dd(end).cause || ""), tone: "good"};
+  if (end) return {title: dd(end).team_won ? "TEAM WON" : "TEAM LOST", sub: reason || dd(end).reason || "", tone: dd(end).team_won ? "good" : "bad"};
+  const first = [...MM.stand][0];
+  if (first && first[1].length) return {title: `${contractName().toUpperCase()} · ${first[1][0].seat} ${signed(first[1][0].v)}`, sub: reason || `leads on ${first[0]}`, tone: "good"};
+  return {title: "COMPLETED", sub: reason, tone: "good"};
+}
+function boundGauges() {  // a metric with a `max_<x>` / `<x>_limit` bound in the events: `outbreaks 6/6`
+  const lim = {}, stem = k => k.split("_")[0].replace(/s$/, "");
+  for (const e of TR.events) for (const [k, v] of Object.entries(dd(e))) {
+    const m = typeof v === "number" ? /^max_(.+)$/.exec(k) || /^(.+)_limit$/.exec(k) : null;
+    if (m) lim[stem(m[1])] = v;
+  }
+  return MM.order.filter(k => typeof MM.m[k] === "number" && has(lim, stem(k)) && !seatSuffix(k))
+    .map(k => gauge(k.replace(/_/g, " "), MM.m[k], lim[stem(k)], /outbreak|loss|death|fail|error/.test(k)));
+}
+function standBars(rows) {
+  const grid = el("div", "sbars"), top = maxAbs(rows.map(r => r.v)), neg = rows.some(r => r.v < 0);
+  const flat = rows.every(r => r.v === rows[0].v), low = Math.min(...rows.map(r => r.v)), cut = rows.length > 10 && !standOpen;
+  const add = r => {
+    const rank = 1 + rows.filter(x => x.v > r.v).length, lead = rank === 1 && !flat;
+    const bar = neg ? signedBar(r.v, top) : el("div", "zbar one");
+    if (!neg) { const f = el("i"); f.style.cssText = `left:0;width:${Math.max(r.v / top * 100, 0.8)}%;background:var(--pos)`; bar.append(f); }
+    const cells = [el("span", "rank", !flat && rank <= 3 && r.v > low ? ["🥇", "🥈", "🥉"][rank - 1] : "#" + rank), seatTag(r.seat), bar, el("b", "num " + signCls(r.v), signed(r.v))];
+    if (lead) cells.forEach(n => n.classList.add("lead"));
+    grid.append(...cells);
+  };
+  (cut ? rows.slice(0, 5) : rows).forEach(add);
+  if (rows.length > 10) {
+    const b = el("button", "ghost more", cut ? `⋯ +${rows.length - 8} more (show all ${rows.length})` : "collapse ▴");
+    b.onclick = () => { standOpen = !standOpen; renderHero(); };
+    grid.append(b);
+  }
+  if (cut) rows.slice(-3).forEach(add);
+  return grid;
+}
+function renderHero() {
+  const hero = $("hero"), status = (TR.outcome && TR.outcome.status) || "unsealed";
+  const fin = STAGE ? stageState(Infinity) : null, b = outcomeBanner(status, fin);
+  const main = el("div", "hero-main"), kick = el("div", "hero-k"), kpis = el("div", "kpis");
+  kick.append(el("span", "badge st-" + (/^[a-z]+$/.test(status) ? status : "unsealed"), status), el("span", "", `${contractName()} · ${TR.trial_id}`));
+  main.append(kick, el("div", "hero-t " + (b.tone || ""), b.title));
+  if (b.sub) main.append(el("div", "hero-s", b.sub));
+  for (const n of [...(fin && STAGE.kpis ? STAGE.kpis(fin) : []), ...boundGauges()]) kpis.append(n);
+  if (kpis.childNodes.length) main.append(kpis);
+  hero.replaceChildren(main);
+  hero.className = "hero tone-" + (b.tone || "none");
+  const groups = [...MM.stand.keys()];
+  if (!groups.length) return hero.classList.add("solo");
+  if (!groups.includes(standKey)) standKey = groups[0];
+  const side = el("div", "hero-stand"), head = el("div", "row");
+  head.append(el("span", "block-h inline", "Standings"));
+  for (const g of groups) {
+    const btn = el("button", "ghost" + (g === standKey ? " on" : ""), g);
+    btn.onclick = () => { standKey = g; renderHero(); };
+    head.append(btn);
+  }
+  side.append(head, standBars(MM.stand.get(standKey)));
+  hero.append(side);
+}
+
 // ------------------------------------------------------------------ wiring
 function openTab(name) {
   for (const x of document.querySelectorAll("#main-tabs button")) x.classList.toggle("on", x.dataset.tab === name);
@@ -982,7 +1541,9 @@ function loadTrial(idx) {
   TR = D.trials[idx];
   activeTick = null; activeLane = "all"; activeKind = ""; query = ""; searchBox.value = "";
   SEATS = seatOrder(TR);
-  CHAPS = chaptersOf(TR.events);
+  STAGE = STAGES.find(st => st.test(TR.events)) || null;
+  standKey = null; standOpen = false;
+  CHAPS = chaptersOf(TR.events, STAGE && STAGE.beat);
   PREV = new Map();
   const last = new Map();
   for (const e of TR.events) {
@@ -994,14 +1555,8 @@ function loadTrial(idx) {
   $("title").textContent = String(D.job_id).replace(/^\d{8}-\d{6}-\d{6}-/, "") || String(D.job_id);
   $("meta").textContent = `${SEATS.length} seats · ${CHAPS.filter(c => c.tick).length} ticks · ${TR.events.length} events`;
   if (LENS_SEAT) $("lens-pill").textContent = `lens: ${LENS_SEAT} (you see what ${LENS_SEAT} saw)`;
-  const rSlot = $("reason-slot");
-  rSlot.replaceChildren();
-  if (TR.outcome && (TR.outcome.fault || TR.outcome.reason)) {
-    const box = el("div", "section", [TR.outcome.fault && ("fault=" + TR.outcome.fault), TR.outcome.reason].filter(Boolean).join(" · "));
-    box.style.borderColor = "var(--warn)";
-    rSlot.append(box);
-  }
   renderAgent(TR);
+  renderHero();
   renderStrip(TR);
   renderMetricsPane();
   tickRange.max = String(Math.max(0, CHAPS.length - 1));
@@ -1020,7 +1575,7 @@ function loadTrial(idx) {
   for (const k of [...new Set(TR.events.map(e => e.kind))].sort()) { const o = el("option", "", k); o.value = k; kindSel.append(o); }
   renderTimeline();
 }
-function stopPlay() { if (timer) { clearInterval(timer); timer = null; } playBtn.textContent = "Play"; }
+function stopPlay() { if (timer) { clearInterval(timer); timer = null; } playBtn.textContent = "▶ Play"; }
 function stepTick(delta) {
   if (!CHAPS.length) return;
   activeTick = activeTick === null ? (delta > 0 ? 0 : CHAPS.length - 1) : Math.max(0, Math.min(CHAPS.length - 1, activeTick + delta));
@@ -1036,9 +1591,10 @@ playBtn.onclick = () => {
   if (!CHAPS.length) return;
   if (activeTick === null || activeTick >= CHAPS.length - 1) activeTick = 0;
   tickRange.value = String(activeTick); renderTimeline();
-  playBtn.textContent = "Pause";
+  playBtn.textContent = "⏸ Pause";
   timer = setInterval(() => { if (activeTick >= CHAPS.length - 1) return stopPlay(); stepTick(1); }, Number($("speed-sel").value));
 };
+$("speed-sel").onchange = () => { if (timer) { stopPlay(); playBtn.click(); } };  // a new speed applies at once
 kindSel.onchange = () => { activeKind = kindSel.value; renderTimeline(); };
 searchBox.oninput = () => { query = searchBox.value; renderTimeline(); };
 $("group-btn").onclick = ev => { grouping = !grouping; ev.currentTarget.classList.toggle("on", grouping); renderTimeline(); };
