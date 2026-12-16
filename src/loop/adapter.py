@@ -231,8 +231,7 @@ async def run_adapted_trial(
     params: dict[str, Any] | None = None, seed: int = 0, python_bin: str | Path = sys.executable,
     entry: str | None = "run", cwd: str | Path | None = None, env: Mapping[str, str] | None = None,
     timeout_sec: float = 60.0, stop_wait_sec: float = 2.0, contract: str | None = None,
-    branch: str = "main", provenance: dict[str, Any] | None = None,
-) -> Outcome:
+    branch: str = "main", provenance: dict[str, Any] | None = None) -> Outcome:
     """Run an upstream Python script in a scrubbed virtualenv subprocess and seal `trial_dir`."""
     params = {} if params is None else params
     if not isinstance(params, dict) or type(seed) is not int:
