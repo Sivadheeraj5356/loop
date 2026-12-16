@@ -1267,6 +1267,7 @@ const MAFIA = {
 
 const PANDEMIC = {
   title: "Disease network",
+  covers: /^cures/,  // its strain-coloured cure track replaces the generic `cures_found 0/3` gauge
   test: evs => evs.some(e => e.kind === "pandemic.open" || (e.kind === "round.end" && isObj(dd(e).positions) && isObj(dd(e).cubes))),
   beat: e => ["infect", "outbreak", "round.end", "game.over", "auto.clear"].includes(e.kind) || (e.kind === "draw" && dd(e).epidemic === true)
     || (e.kind === "action" && typeof dd(e).seat === "string" && typeof dd(e).kind === "string" && dd(e).kind !== "pass"),
@@ -1481,7 +1482,8 @@ function boundGauges() {  // a metric with a `max_<x>` / `<x>_limit` bound in th
     const m = typeof v === "number" ? /^max_(.+)$/.exec(k) || /^(.+)_limit$/.exec(k) : null;
     if (m) lim[stem(m[1])] = v;
   }
-  return MM.order.filter(k => typeof MM.m[k] === "number" && has(lim, stem(k)) && !seatSuffix(k))
+  return MM.order.filter(k => typeof MM.m[k] === "number" && has(lim, stem(k)) && !seatSuffix(k)
+    && !(STAGE && STAGE.covers && STAGE.covers.test(k)))
     .map(k => gauge(k.replace(/_/g, " "), MM.m[k], lim[stem(k)], /outbreak|loss|death|fail|error/.test(k)));
 }
 function standBars(rows) {
