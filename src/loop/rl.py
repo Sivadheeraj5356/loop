@@ -31,10 +31,8 @@ def _nums(values: Any, label: str, *, floats: bool = False) -> list[Any]:
     if isinstance(values, (str, bytes)) or not isinstance(values, Sequence):
         raise ValueError(f"{label} must be a sequence, got {type(values).__name__}")
     out = list(values)
-    ok = (all(isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
-              for x in out) if floats
-          else all(isinstance(x, int) and not isinstance(x, bool) and x >= 0 for x in out))
-    if not ok:
+    if not all(not isinstance(x, bool) and (isinstance(x, int | float) and math.isfinite(x)
+               if floats else isinstance(x, int) and x >= 0) for x in out):
         raise ValueError(f"{label} contains invalid element")
     return [float(x) for x in out] if floats else out
 
