@@ -52,8 +52,7 @@ def _contract_files(path: Path) -> tuple[dict[str, Path], str]:
         raise ValueError(f"contract must be a file or a directory with contract.py: {path}")
     rel = {p.relative_to(path): p for p in sorted(path.rglob("*"))
            if p.is_file() and not p.is_symlink()}
-    return {r.as_posix(): p for r, p in rel.items()
-            if r.parts[0] != "runs"
+    return {r.as_posix(): p for r, p in rel.items() if r.parts[0] != "runs"
             and not any(x.startswith(".") or x == "__pycache__" for x in r.parts)}, "contract.py"
 
 
