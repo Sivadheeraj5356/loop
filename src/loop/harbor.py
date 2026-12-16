@@ -339,18 +339,16 @@ def _check(name: str, ok: bool, detail: str) -> dict[str, Any]:
 
 
 def _probe(name: str, argv: list[str], needs: Sequence[str] = ()) -> dict[str, Any]:
-    """Run `argv`; it passes when it exits 0 and its output names every flag in `needs`."""
-    env = {**os.environ, "COLUMNS": "200", "NO_COLOR": "1"}  # unwrapped, uncoloured --help
+    """Run `argv` (unwrapped, uncoloured); it passes on exit 0 with every flag in `needs` shown."""
     try:
         proc = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                              timeout=60, env=env)
+                              timeout=60, env={**os.environ, "COLUMNS": "200", "NO_COLOR": "1"})
     except (OSError, subprocess.TimeoutExpired) as exc:
         return _check(name, False, f"{argv[0]}: {exc}")
     out, err = proc.stdout.strip(), proc.stderr.strip()
     if proc.returncode:
         return _check(name, False, (err or out or f"exit status {proc.returncode}")[-300:])
-    missing = [f for f in needs if not re.search(rf"(?<![\w-]){f}(?![\w-])", out)]
-    if missing:
+    if missing := [f for f in needs if not re.search(rf"(?<![\w-]){f}(?![\w-])", out)]:
         return _check(name, False, f"missing flags: {' '.join(missing)}")
     return _check(name, True, f"{len(needs)} flags present" if needs else out[:100] or "ok")
 
