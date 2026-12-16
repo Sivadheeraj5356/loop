@@ -156,7 +156,6 @@ async def _decide_turns(seat_id: str, port: ActionPort, client: httpx.AsyncClien
                         token: str, obs_range: tuple[int, int], deadline_s: float | None,
                         prefix: list[int], prev_turn: PrevTurn, log: Any,
                         cfg: dict[str, Any]) -> tuple[bool, PrevTurn]:
-    obs_start, obs_end = obs_range
     deadline = None if deadline_s is None else time.monotonic() + deadline_s
     slept: list[float] = []  # `Retry-After` sleeps: never charged to the seat
     for idx in range(cfg["max_turns"]):
@@ -172,7 +171,7 @@ async def _decide_turns(seat_id: str, port: ActionPort, client: httpx.AsyncClien
             seat_id, port, token, cfg["parse"](gen["text"], list(comp_ids)))
         row = {"prompt_ids": prompt_ids, "completion_ids": comp_ids, "logprobs": gen["logprobs"],
                "weight_version": gen["weight_version"], "action_ids": action_ids,
-               "obs_range": [obs_start, obs_end] if idx == 0 else [obs_end, obs_end]}
+               "obs_range": list(obs_range) if idx == 0 else [obs_range[1], obs_range[1]]}
         log.write(json.dumps(row, sort_keys=True, allow_nan=False, separators=(",", ":")) + "\n")
         log.flush()
         prev_turn = (prompt_ids, comp_ids)
@@ -235,10 +234,9 @@ def harvest(job_dir: Path, reward_fn: Callable[[dict[str, Any]], Any]) -> list[d
         sdirs = sorted(seats_dir.iterdir(), key=lambda p: p.name) if seats_dir.is_dir() else ()
         seats = {d.name: read_jsonl(d / TURNS_FILE) for d in sdirs
                  if d.is_dir() and (d / TURNS_FILE).is_file()}
-        status = res["status"]
-        rows.append({"trial_id": trial_dir.name, "status": status, "fault": res.get("fault"),
+        rows.append({"trial_id": trial_dir.name, "status": res["status"], "fault": res.get("fault"),
                      "metrics": res.get("metrics", {}), "reason": res.get("reason", ""),
                      "seats": seats, "turns": [t for ts in seats.values() for t in ts],
-                     "terminal_reward": (reward_fn(json.loads(raw)) if status == "completed"
+                     "terminal_reward": (reward_fn(json.loads(raw)) if res["status"] == "completed"
                                          else None)})
     return rows
