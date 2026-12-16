@@ -50,8 +50,7 @@ def build_task_dir(mcp_url: str, instruction: str, *, parent: Path | None = None
     """Create a mode-0700 Harbor task pointing at `mcp_url` (caller deletes it)."""
     task = Path(tempfile.mkdtemp(prefix="loop-task-", dir=parent))
     files = {"task.toml": f"{_TASK_TOML}url = {json.dumps(mcp_url)}\n",  # JSON string = TOML
-             "instruction.md": f"{instruction}\n",
-             "environment/Dockerfile": _DOCKERFILE,
+             "instruction.md": f"{instruction}\n", "environment/Dockerfile": _DOCKERFILE,
              "solution/solve.sh": _SOLVE_SH.replace("__URL__", shlex.quote(mcp_url)),
              "tests/test.sh": "#!/bin/sh\nexit 0\n"}
     for name, text in files.items():
@@ -199,7 +198,7 @@ def make_harbor_seat(bridge: MCPBridge, *, agent: str, env: str, trial_dir: Path
         name = f"loop-{secrets.token_hex(6)}"  # Harbor's compose project is `<name>__env`
         try:
             url = bridge.register(seat_id, port)
-            log = _logger(trial_dir, seat_id, url)
+            log, token = _logger(trial_dir, seat_id, url), url.rsplit("/", 1)[1]
             task = build_task_dir(url, _TASK.format(seat=seat_id), parent=work)
             cmd = build_harbor_cmd(task, env=env, agent=agent, trial_name=name, mcp_url=url,
                                    trials_dir=work / "trials", model=model, harbor_bin=harbor_bin)
@@ -211,9 +210,8 @@ def make_harbor_seat(bridge: MCPBridge, *, agent: str, env: str, trial_dir: Path
                     await asyncio.to_thread(_compose_down, docker_bin, f"{name}__env",
                                             _job_logger(trial_dir, seat_id))
                 if trajectory := _safe(out_dir, "agent", "trajectory.json"):
-                    scrub_file(trajectory, trial_dir / "seats" / seat_id / "trajectory.json",
-                               url.rsplit("/", 1)[1])
-            if err := _harbor_error(out_dir, code, url.rsplit("/", 1)[1], seat_id):
+                    scrub_file(trajectory, trial_dir / "seats" / seat_id / "trajectory.json", token)
+            if err := _harbor_error(out_dir, code, token, seat_id):
                 raise InfraError(err)
         finally:
             bridge.revoke(seat_id)
@@ -256,8 +254,7 @@ def make_seat(spec: str, bridge: MCPBridge, *, trial_dir: Path, free_text_contra
 
 
 def make_exec_seat(bridge: MCPBridge, argv: Sequence[str], *, trial_dir: Path,
-                   free_text_contract: bool = False,
-                   unsafe_host_seats: bool = False) -> SeatRunner:
+                   free_text_contract: bool = False, unsafe_host_seats: bool = False) -> SeatRunner:
     """Run a local process seat via `argv` (never a shell) with `LOOP_MCP_URL`."""
     if (isinstance(argv, str | bytes) or not isinstance(argv, Sequence)
             or not argv or not all(isinstance(arg, str) for arg in argv)):
@@ -360,7 +357,6 @@ def _probe(name: str, argv: list[str], needs: Sequence[str] = ()) -> dict[str, A
 
 class _IdlePort:
     """Minimal ActionPort stub for L1 doctor registration (no actions)."""
-
     def action_specs(self, _seat_id: str) -> tuple[()]:
         return ()
 
@@ -416,11 +412,9 @@ def doctor_claude(claude_bin: str = "claude") -> dict[str, Any]:
     except (OSError, subprocess.TimeoutExpired) as exc:
         checks.append(_check("claude_auth", False, f"{claude_bin}: {exc}"))
     else:
-        out = (proc.stdout.strip() or proc.stderr.strip())
-        try:
+        out, info = proc.stdout.strip() or proc.stderr.strip(), None
+        with contextlib.suppress(ValueError):
             info = json.loads(out)
-        except ValueError:
-            info = {}
         info = info if isinstance(info, dict) else {}
         ok = proc.returncode == 0 and info.get("loggedIn", True) is not False
         detail = (f"logged in via {info.get('authMethod', 'claude')}" if ok else
