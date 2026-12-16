@@ -443,12 +443,14 @@ def _rank(name: str) -> int:
 
 def _grid(metrics: dict[str, Any], width: int) -> list[Text]:
     """Aligned `key value` cells packed into `width` columns: a cell is never split."""
-    cells = [(clean(k), _short(v, 24), isinstance(v, int | float) and v < 0)
+    cells = [(clean(k), "none" if k == "winner" and v == -1 else _short(v, 24),
+              "dim" if k == "winner" and v == -1 else
+              "red" if isinstance(v, int | float) and v < 0 else "bold")
              for k, v in metrics.items()]
     vw = max((len(v) for _, v, _ in cells), default=0)
     kw = max(4, min(max((len(k) for k, _, _ in cells), default=0), 30, width - vw - 8))
     return _wrap(Text("  "), [Text.assemble((f"{k if len(k) <= kw else k[:kw - 1] + '…':<{kw}} ",
-        "dim"), (f"{v:>{vw}}  ", "red" if neg else "bold")) for k, v, neg in cells], width)
+        "dim"), (f"{v:>{vw}}  ", tone)) for k, v, tone in cells], width)
 
 
 def format_metrics_lines(metrics: dict[str, Any], *, color: bool | None = None, width: int | None
