@@ -308,9 +308,12 @@ def make_llm_seat(model: str, *, trial_dir: Path, transport: httpx.AsyncBaseTran
         log.parent.mkdir(parents=True, exist_ok=True)
         log.unlink(missing_ok=True)
         async with httpx.AsyncClient(transport=transport) as client:
-            chat: Any = (_AnthropicChat(name, client, api_key, config, effort)
-                         if route == "anthropic" else _OpenAIChat(name, client, api_key, effort)
-                         if route == "openai" else _LiteLLMChat(name, api_key, config, effort))
+            if route == "anthropic":
+                chat: Any = _AnthropicChat(name, client, api_key, config, effort)
+            elif route == "openai":
+                chat = _OpenAIChat(name, client, api_key, effort)
+            else:
+                chat = _LiteLLMChat(name, api_key, config, effort)
             cursor, unseen = 0, []
             while (obs := await port.observe(seat_id, cursor, OBSERVE_SEC)).status != "ended":
                 cursor, unseen = obs.cursor, [*unseen, *obs.events]

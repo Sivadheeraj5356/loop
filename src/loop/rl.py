@@ -31,8 +31,9 @@ def _nums(values: Any, label: str, *, floats: bool = False) -> list[Any]:
     if isinstance(values, (str, bytes)) or not isinstance(values, Sequence):
         raise ValueError(f"{label} must be a sequence, got {type(values).__name__}")
     out = list(values)
-    if not all(not isinstance(x, bool) and (isinstance(x, int | float) and math.isfinite(x)
-               if floats else isinstance(x, int) and x >= 0) for x in out):
+    finite = all(isinstance(x, int | float) and math.isfinite(x) for x in out)
+    token_ids = all(isinstance(x, int) and x >= 0 for x in out)
+    if any(isinstance(x, bool) for x in out) or not (finite if floats else token_ids):
         raise ValueError(f"{label} contains invalid element")
     return [float(x) for x in out] if floats else out
 
