@@ -53,12 +53,10 @@ def _loads(arguments: str) -> dict[str, Any] | None:
 
 def render_prompt(seat_id: str, events: Iterable[Event], specs: Iterable[ActionSpec]) -> str:
     """Render a seat's new events. Excludes `ts`, deadline, token and any trial identity."""
-    lines = [f"You are {seat_id}. New events:"]
-    for event in events:
-        row = {k: v for k, v in event.to_dict().items() if k not in ("ts", "v")}
-        lines.append(json.dumps(row, sort_keys=True))
-    lines.append("Act now by calling one of: " + ", ".join(s.name for s in specs) + ".")
-    return "\n".join(lines)
+    rows = [json.dumps({k: v for k, v in e.to_dict().items() if k not in ("ts", "v")},
+                       sort_keys=True) for e in events]
+    return "\n".join([f"You are {seat_id}. New events:", *rows,
+                      "Act now by calling one of: " + ", ".join(s.name for s in specs) + "."])
 
 
 class _Chat:
