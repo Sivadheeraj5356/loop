@@ -394,7 +394,7 @@ def test_loop_kit_llms_prints_the_bundled_reference_with_plain_wording(tmp_path:
                    "--from", "--cloud modal", "export atif", "loop doctor", "--swap"):
         assert needle in text, needle
     assert not SIM_WORD.search(text), SIM_WORD.search(text)
-    assert 100 <= len(text.splitlines()) <= 260  # v0.2.9: + adapter & RL recipes
+    assert 100 <= len(text.splitlines()) <= 290  # v0.2.10: + which-pattern, cheat sheet, py seats
 
 
 async def test_llms_txt_contract_snippets_run_as_written(tmp_path: Path) -> None:

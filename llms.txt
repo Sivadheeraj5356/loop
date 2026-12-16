@@ -11,6 +11,24 @@ Which Python? `loop --version` prints the exact `python:` path where `loop` is i
 - **Trial**: one seeded run. `events.jsonl` (append-only log) + `result.json` (sealed last) + `seats/<id>/` sidecars. Same seed + same agents = same RNG draws (`ctx.rng(stream, key)`).
 - **Lens**: `public`, `seat:<id>`, or `kernel` (inspect only). Seats only ever see their own lens.
 
+## Which pattern?
+- Players take turns or move together in rounds (auctions, voting, board games)? `TurnContract`.
+- Anyone may act at any instant on a clock (open outcry, live markets)? `LiveContract`.
+- The game already exists as Python you can import into `loop`'s interpreter? Pattern B: wrap it in a `TurnContract`/`LiveContract`.
+- It needs its own venv/deps, or it must call your models itself? Pattern A: `loop.adapter.run_adapted_trial`.
+- Custom transport, scheduling or a non-kit runtime? Raw `Environment` protocol (`loop.core`).
+- Only want to drive seats from your own script (an RL loop, an eval harness)? Any of the above + `py=<mod>:<fn>` seats or `make_rl_seat`.
+## Imports & signatures cheat sheet
+```text
+from loop import load_contract                  # returns the contract CLASS: env = load_contract("pit.py")()
+from loop.core import SeatSpec, Outcome         # SeatSpec(seat_id, role, on_no_action="void" | "env_managed")
+from loop.kit import Action, ContractState, TurnContract, LiveContract, PublicBoard
+legal(state, seat_id, action) -> None | "rejection reason"   # None accepts; a string rejects, shown to the seat
+on_timeout(state, rng, emit) -> Outcome          # LiveContract: fires on BOTH duration_s and max_actions
+emit(kind, data, vis=(seat_id,))                 # private to one seat; adapter child: host.event(kind, data, vis=[seat_id])
+-s py=mod:fn                                     # `mod` resolves from the contract's directory and the cwd
+```
+Pattern B with an external engine: make it importable in `loop`'s interpreter (`pip install -e /path/to/engine`, or `PYTHONPATH=/path/to/engine loop run contract.py`); Pattern A never needs that (the child runs in the engine's own venv).
 ## Three contract styles
 
 1. `TurnContract`: rounds. `schedule = Simultaneous` (all active seats move, then `step` runs once) or `Sequential` (one seat per tick).
@@ -113,6 +131,15 @@ Implement `seats(params)`, `async start(ctx)`, `action_specs(seat_id)`, `awaitin
 | `harbor:<agent>[@<env>][=<model>]` | a Harbor CLI agent in a sandbox | Docker + `harbor`; `loop doctor harbor`; the model's provider key in your shell |
 
 Scaling: `loop` imposes **no global seat cap**. Seat count comes solely from the contract's `seats(params)` (50 or 250+ seats work: `-s 250@policy:random`); `-n` / `--n-concurrent` scale parallel trials, `--cloud` gives each trial its own remote worker.
+
+### Python seats
+
+`py=<mod>:<fn>` seats: `-s py=myseats:play` (the contract's directory and the cwd are on `sys.path`). `play` is an async callable; `loop.core.random_seat` is the reference. Whenever `obs.action_token` is set the seat owes a move; `ack.status` is accepted|rejected (`ack.code`, `ack.reason`); stop at `obs.status` "ended".
+
+    from __future__ import annotations
+    import asyncio
+    import random
+    from loop.core import OBSERVE_SEC, random_payload
 
 ## Wrapping External Repos (SocialGym, etc.)
 

@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -78,8 +79,9 @@ def test_latest_breaks_mtime_ties_by_name_and_fails_cleanly_when_empty(tmp_path:
 
 def test_version_names_package_and_interpreter(tmp_path: Path) -> None:
     out = _loop(tmp_path, "--version").stdout.strip()
-    assert __version__ == "0.2.9"
-    assert out.startswith("loop 0.2.9 ") and "loops-cli" in out and "python: " in out
+    shipped = tomllib.loads((Path(__file__).parents[1] / "pyproject.toml").read_text())
+    assert __version__ == shipped["project"]["version"]  # one version, wherever it is read
+    assert out.startswith(f"loop {__version__} ") and "loops-cli" in out and "python: " in out
     assert Path(out.split("python: ", 1)[1].rstrip(")")).exists()
 
 
@@ -154,7 +156,7 @@ def test_llms_txt_documents_the_real_signatures() -> None:
                 "OPENROUTER_API_KEY", "HOSTED_VLLM_API_BASE", "no global seat cap",
                 "Pattern A", "Pattern B", "`python:`", "--raw", "--json"):
         assert key in LLMS, key
-    assert 220 <= len(LLMS.splitlines()) <= 260
+    assert 220 <= len(LLMS.splitlines()) <= 290  # v0.2.10: + which-pattern, cheat sheet, py seats
 
 
 def test_zero_sim_words_in_user_facing_text() -> None:

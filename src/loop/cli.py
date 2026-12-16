@@ -38,20 +38,6 @@ TEMPLATES = {"figgie": (4, "# [params]\n# seats = 4  # 4 or 5\n# rounds = 1\n# t
 SCAFFOLD_TOML = '[contract]\nid = "{name}"\nversion = "0.1.0"\nseats = {seats}\n{params}\n'
 MCP_SEATS = ("exec:", "harbor:", "claude-code")  # seats that play over the MCP bridge
 
-STYLES = """Three contract styles; all pause (--stop-at), resume (--from), replay and export alike:
-  TurnContract  rounds: Simultaneous (every seat moves, then step) or Sequential (one per tick)
-  LiveContract  a continuous floor: any active seat acts any time; on_action applies it at once
-  Environment   the raw loop.core protocol, or loop.adapter to wrap an existing Python repo
-"""
-PY_SEAT = """py=<mod>:<fn>: a Python seat, `-s py=myseats:play` (cwd is on sys.path). `play` is an
-async callable; loop.core.random_seat is the reference. Whenever obs.action_token is set the seat
-owes a move; ack.status is accepted|rejected (ack.code, ack.reason); stop at obs.status "ended".
-    from __future__ import annotations
-    import asyncio
-    import random
-    from loop.core import OBSERVE_SEC, random_payload
-"""
-
 app = typer.Typer(add_completion=False, no_args_is_help=True, help=(
     "Run multi-agent contracts — executable games and mechanisms with deterministic rules,"
     " sealed trials, and lens-enforced privacy. Quickstart: loop init pit && loop run pit"
@@ -499,6 +485,12 @@ def export(fmt: Annotated[str, typer.Argument(help="Export format: atif.")], tar
     _emit_export(target, output, lambda ex, run: json.dumps(ex.export_atif(run, lens)))
 
 
+def _llms_section(heading: str) -> str:
+    """The body of one llms.txt section, so `loop kit` and `loop kit --llms` never disagree."""
+    body = store.bundled_text("llms.txt", "llms.txt").split(f"\n{heading}\n", 1)[1]
+    return body.split("\n#", 1)[0].strip("\n") + "\n"
+
+
 @app.command()
 def kit(as_json: AsJson = False, llms: Annotated[bool, Opt(
         "--llms", help="Print llms.txt, the full LLM/agent reference.")] = False) -> None:
@@ -508,12 +500,12 @@ def kit(as_json: AsJson = False, llms: Annotated[bool, Opt(
     from loop.kit import kit_catalog  # lazy: pulls in pydantic
     if as_json:
         return typer.echo(json.dumps(kit_catalog()))
-    typer.echo(STYLES)  # one plain layout for people and agents: copyable and verbatim
+    typer.echo(_llms_section("## Three contract styles"))  # one source with `--llms`: no drift
     for e in kit_catalog():
         rows = [f"{e['name']}: {e['summary']}\n  visibility: {e['visibility']}",
                 *(f"  {t[:-1]} {k}: {v}" for t in ("options", "actions") for k, v in e[t].items())]
         typer.echo("\n".join(rows) + "\n" + textwrap.indent(e["snippet"], "    "))
-    typer.echo(PY_SEAT + textwrap.indent(getsource(random_seat), "    "))
+    typer.echo(_llms_section("### Python seats") + textwrap.indent(getsource(random_seat), "    "))
     typer.echo("Full LLM/agent reference: loop kit --llms")
 
 
