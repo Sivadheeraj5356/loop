@@ -67,7 +67,6 @@ class _Chat:
     """A seat's model, append-only provider-native history and append-only tool catalog. Each
     route offers: offer(specs), user(text), result(call, text, is_error), and complete(timeout)
     -> (request, response, tool calls)."""
-
     def __init__(self, model: str, history: list[dict[str, Any]] | None = None) -> None:
         self.model, self.history = model, history or []
         self.tools: list[dict[str, Any]] = []
@@ -109,7 +108,6 @@ def _env_key(var: str) -> str:
 
 class _AnthropicChat(_Chat):
     """POST /v1/messages. Assistant content (thinking, signatures) is replayed untouched."""
-
     def __init__(self, model: str, client: httpx.AsyncClient, api_key: str | None,
                  thinking: dict[str, Any] | None, effort: str | None) -> None:
         super().__init__(model)
@@ -162,7 +160,6 @@ class _AnthropicChat(_Chat):
 
 class _OpenAIChat(_Chat):
     """POST /v1/responses, stateless: every `response.output` item is replayed verbatim."""
-
     def __init__(self, model: str, client: httpx.AsyncClient, api_key: str | None,
                  effort: str | None) -> None:
         super().__init__(model)
@@ -200,7 +197,6 @@ class _OpenAIChat(_Chat):
 
 class _LiteLLMChat(_Chat):
     """`litellm.acompletion` with nothing dropped, nothing rewritten and no hidden retries."""
-
     def __init__(self, model: str, api_key: str | None, thinking: dict[str, Any] | None,
                  effort: str | None) -> None:
         super().__init__(model, [{"role": "system", "content": SYSTEM}])
@@ -321,11 +317,8 @@ def make_llm_seat(model: str, *, trial_dir: Path, transport: httpx.AsyncBaseTran
                          if route == "anthropic" else _OpenAIChat(name, client, api_key, effort)
                          if route == "openai" else _LiteLLMChat(name, api_key, config, effort))
             cursor, unseen = 0, []
-            while True:
-                obs = await port.observe(seat_id, cursor, OBSERVE_SEC)
+            while (obs := await port.observe(seat_id, cursor, OBSERVE_SEC)).status != "ended":
                 cursor, unseen = obs.cursor, [*unseen, *obs.events]
-                if obs.status == "ended":
-                    return
                 if obs.action_token is None:
                     continue
                 if not await _decide(chat, seat_id, port, obs.action_token, obs.deadline_s,
