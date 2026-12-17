@@ -381,8 +381,8 @@ async def random_seat(seat_id: str, port: ActionPort, rng: random.Random) -> Non
             spec = rng.choice(port.action_specs(seat_id))
             ack = await port.act(seat_id, obs.action_token, spec.name,
                                  random_payload(spec.json_schema, rng))
-            rejects = 0 if ack.status == "accepted" else rejects + 1  # yield on the first 3 misses,
-            await asyncio.sleep(0 if rejects <= 3 else 0.005)  # back off only once truly stuck
+            rejects = 0 if ack.status == "accepted" else rejects + 1  # yield on normal misses,
+            await asyncio.sleep(0 if rejects <= 20 else 0.005)  # back off only once truly stuck
 
 
 class MediatedPort:

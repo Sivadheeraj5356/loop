@@ -386,12 +386,7 @@ def _accepted(log: list[Event]) -> list[Event]:
         nxt and nxt.kind == "action.rejected" and nxt.data["action_id"] == e.data["action_id"])]
 
 
-STARVED = pytest.mark.xfail(strict=True, reason=(
-    "kernel: random_seat sleeps 5 ms after 4 straight illegal rolls while the other seats keep "
-    "acting at once, so this seed's seat_0 never lands before the 60-action cap"))
-
-
-@pytest.mark.parametrize("seed", [pytest.param(1, marks=STARVED), 2, 3, 4, 5, 6])
+@pytest.mark.parametrize("seed", [1, 2, 3, 4, 5, 6])
 async def test_pit_random_floor_lets_every_seat_act_early_and_conserves_cards(seed: int) -> None:
     Pit, seats = _contract("pit"), tuple(f"seat_{i}" for i in range(4))
     out, log = await _run(Pit(), _trial("pit", seats, seed), dict.fromkeys(seats, random_seat))
