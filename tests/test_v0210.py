@@ -245,7 +245,7 @@ def test_llms_sections_end_at_headings_not_code_comments() -> None:
 # ------------------------------------------------------------------ 4. HTML Replay Studio
 
 
-STARTERS = {"figgie": 4, "mafia": 6, "pandemic": 4, "pit": 4}
+STARTERS = {"figgie": 4, "mafia": 7, "pandemic": 4, "pit": 4}
 
 
 @pytest.fixture(scope="module")

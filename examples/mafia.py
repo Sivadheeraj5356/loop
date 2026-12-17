@@ -1,11 +1,13 @@
 """Mafia — classic Many-vs-Many hidden-team social deduction contract (Town vs Mafia).
 
-Classic rules (`[params]`: `seats = 6..9`, default 6; `max_days = 6`). Roles are dealt secretly
-via `vis=(seat,)` (every public `SeatSpec.role` is `"player"`): 2 **Mafia** (know each other and
-share a `PrivateDMs` channel), 1 **Doctor**, 1 **Detective**, the rest **Villagers**.
+Classic rules (`[params]`: `seats = 6..9`, default 7; `max_days = 6`; `debate_rounds = 2`).
+Roles are dealt secretly via `vis=(seat,)` (every public `SeatSpec.role` is `"player"`): 2
+**Mafia** (know each other and share a `PrivateDMs` channel), 1 **Doctor**, 1 **Detective**, the
+rest **Villagers** (3 at the default 7 seats).
 - `night`: Mafia `kill` (split picks -> seeded coin flip), Doctor `save`s (self allowed),
   Detective `investigate`s (private "mafia"/"town" receipt). Villagers sleep (no tools).
-- `debate`: each living player `speak`s once on the public `PublicBoard("free")`.
+- `debate`: `debate_rounds` rounds; each round every living player `speak`s once on the public
+  `PublicBoard("free")`, so later rounds can react, claim and counter-claim.
 - `vote`: each living player `vote`s a living player or "abstain"; strict plurality eliminates.
 - Town wins when no Mafia live; Mafia wins at parity. After `max_days` days: draw.
 """
@@ -22,13 +24,16 @@ from loop.kit import Action, ContractState, PrivateDMs, PublicBoard, TurnContrac
 SeatId = Literal[
     "seat_0", "seat_1", "seat_2", "seat_3", "seat_4", "seat_5", "seat_6", "seat_7", "seat_8"]
 RULES = (
-    "Mafia: 2 Mafia, 1 Doctor, 1 Detective, rest Villagers; roles are secret. Night: Mafia `kill` "
-    "a living non-Mafia (split picks: seeded coin flip) and may `whisper`; the Doctor `save`s any "
-    "living player (self allowed); the Detective `investigate`s another and privately learns "
-    "'mafia' or 'town'. Saved = 'nobody died', else the target dies and their role is revealed. "
-    "Day: each living player `speak`s once, then `vote`s or 'abstain'; strict plurality "
-    "eliminates (ties: nobody) and reveals the role. Town wins when no Mafia live; Mafia wins "
-    "at parity (living Mafia >= living Town). Unresolved after `max_days` days = draw.")
+    "Mafia: 7 players by default with secret roles: 2 Mafia, 1 Doctor, 1 Detective, 3 "
+    "Villagers. The Mafia know each other and may whisper privately. Each night the Mafia kill "
+    "one living non-Mafia player, the Doctor protects one living player (self allowed), and the "
+    "Detective privately learns if another living player is Mafia or Town. At dawn the death "
+    "and that player's role are revealed, or nobody died if the Doctor saved them. Each day "
+    "has two debate rounds by default, where every living player speaks once per round to "
+    "react, claim a role or counter-claim; then all vote for a living player or abstain, and "
+    "strictly the most votes eliminates that player and reveals their role (a tie: nobody). "
+    "Town wins when no Mafia remain; Mafia wins once living Mafia equal or outnumber living "
+    "Town. No winner after the last day is a draw.")
 
 
 class Kill(Action):
@@ -64,6 +69,8 @@ NIGHT_TOOLS = {"mafia": (Kill,), "doctor": (Save,), "detective": (Investigate,)}
 class MafiaState(ContractState):
     """JSON-serializable game state saved on `--stop-at` pause."""
     max_days: int = 6
+    debate_rounds: int = 2
+    debate_round: int = 1  # 1-based round of today's debate
     roles: dict[str, str] = {}
     alive: list[str] = []
     graveyard: dict[str, str] = {}  # dead seat -> publicly revealed role
@@ -75,13 +82,15 @@ class MafiaState(ContractState):
     mafia_dms: int = 0
 
 
-def _config(params: dict[str, Any]) -> tuple[int, int]:
-    n, days = params.get("seats", 6), params.get("max_days", 6)
+def _config(params: dict[str, Any]) -> tuple[int, int, int]:
+    n, days = params.get("seats", 7), params.get("max_days", 6)
+    rounds = params.get("debate_rounds", 2)
     if isinstance(n, bool) or not isinstance(n, int) or not 6 <= n <= 9:
         raise ValueError(f"Mafia requires seats between 6 and 9, got {n!r}")
-    if isinstance(days, bool) or not isinstance(days, int) or days < 1:
-        raise ValueError(f"max_days must be a positive int, got {days!r}")
-    return n, days
+    for key, value in (("max_days", days), ("debate_rounds", rounds)):
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise ValueError(f"{key} must be a positive int, got {value!r}")
+    return n, days, rounds
 
 
 def _side(role: str) -> str:
@@ -99,17 +108,17 @@ class Mafia(TurnContract):
     free_text = True  # enables the PublicBoard day debate and the Mafia-only PrivateDMs
 
     def seats(self, params: dict[str, Any]) -> tuple[SeatSpec, ...]:
-        n, _ = _config(params)
+        n, _, _ = _config(params)
         return tuple(SeatSpec(f"seat_{i}", "player") for i in range(n))  # public: never a role
 
     def setup(self, ctx: Any) -> MafiaState:
-        n, max_days = _config(ctx.trial.params)
+        n, max_days, rounds = _config(ctx.trial.params)
         seats = [f"seat_{i}" for i in range(n)]
         dealt = ["mafia", "mafia", "doctor", "detective"] + ["villager"] * (n - 4)
         ctx.rng("nature", "roles").shuffle(dealt)
         self.board, self.dms = PublicBoard("free"), PrivateDMs()  # Mafia-only once opening() runs
-        return MafiaState(max_days=max_days, roles=dict(zip(seats, dealt, strict=True)),
-                          alive=seats)
+        return MafiaState(max_days=max_days, debate_rounds=rounds,
+                          roles=dict(zip(seats, dealt, strict=True)), alive=seats)
 
     def opening(self, state: MafiaState, emit: Any) -> None:
         """Emit live public table state and each seat's secret role card (safe on `--from`)."""
@@ -117,7 +126,8 @@ class Mafia(TurnContract):
         self.dms = PrivateDMs({m: [p for p in mafia if p != m] for m in mafia})
         emit("table.open", {
             "day": state.day, "phase": state.phase, "seats": len(state.roles), "rules": RULES,
-            "max_days": state.max_days, "alive": state.alive, "graveyard": state.graveyard})
+            "max_days": state.max_days, "debate_rounds": state.debate_rounds,
+            "alive": state.alive, "graveyard": state.graveyard})
         emit("nature.roles", {"roles": dict(state.roles)}, vis="kernel")
         for post in self.board.posts:  # replay earlier debate when resuming mid-game
             emit("board.post", dict(post), seat=post.get("seat"))
@@ -153,13 +163,20 @@ class Mafia(TurnContract):
         if state.phase == "night":
             return self._night(state, actions, rng, emit)
         if state.phase == "debate":
-            for seat in sorted(actions):
-                if text := getattr(actions[seat], "message", "").strip():
-                    self.board.post(emit, seat, text)
-            state.phase = "vote"
-            emit("phase.next", {"day": state.day, "phase": "vote", "alive": list(state.alive)})
-            return None
+            return self._debate(state, actions, emit)
         return self._vote(state, actions, emit)
+
+    def _debate(self, state: MafiaState, actions: Acts, emit: Any) -> None:
+        for seat in sorted(actions):
+            if text := getattr(actions[seat], "message", "").strip():
+                self.board.post(emit, seat, text)
+        if state.debate_round < state.debate_rounds:  # another round: react, claim, counter
+            state.debate_round += 1
+            emit("phase.next", {"day": state.day, "phase": "debate", "round": state.debate_round,
+                                "rounds": state.debate_rounds, "alive": list(state.alive)})
+            return
+        state.phase, state.debate_round = "vote", 1
+        emit("phase.next", {"day": state.day, "phase": "vote", "alive": list(state.alive)})
 
     def _night(self, state: MafiaState, actions: Acts, rng: Any, emit: Any) -> Outcome | None:
         kills = {s: a for s, a in sorted(actions.items()) if isinstance(a, Kill)}

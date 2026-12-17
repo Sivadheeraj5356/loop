@@ -34,7 +34,7 @@ def _load() -> Any:
 mafia = _load()
 
 
-def _trial(n: int = 6, seed: int = 7, branch: str = "main", **params: Any) -> Trial:
+def _trial(n: int = 7, seed: int = 7, branch: str = "main", **params: Any) -> Trial:
     return Trial("m1", "mafia", {"seats": n, **params}, seed, branch,
                  tuple((f"seat_{i}", "policy:random") for i in range(n)))
 
@@ -43,7 +43,7 @@ def _runners(n: int, seat: Any = random_seat) -> dict[str, Any]:
     return {f"seat_{i}": seat for i in range(n)}
 
 
-async def _play(n: int = 6, seed: int = 7, seat: Any = random_seat, **kw: Any) -> tuple[Any, list]:
+async def _play(n: int = 7, seed: int = 7, seat: Any = random_seat, **kw: Any) -> tuple[Any, list]:
     events: list[Event] = []
     out = await asyncio.wait_for(run_trial(
         mafia.Mafia(), _trial(n, seed), _runners(n, seat), events.append, **kw), 60)
@@ -110,6 +110,10 @@ def test_bad_params_are_refused() -> None:
             mafia.Mafia().seats({"seats": bad})
     with pytest.raises(ValueError):
         mafia.Mafia().seats({"max_days": 0})
+    for bad in (0, -1, 2.0, True, "2"):
+        with pytest.raises(ValueError, match="debate_rounds"):
+            mafia.Mafia().seats({"debate_rounds": bad})
+    assert len(mafia.Mafia().seats({})) == 7  # the default table
 
 
 # ------------------------------------------------------------------ privacy
@@ -272,7 +276,7 @@ async def test_stop_at_and_from_resume_match_an_uninterrupted_game() -> None:
 
 def test_cli_stop_at_and_from(tmp_path: Path) -> None:
     def run(*args: str) -> subprocess.CompletedProcess:
-        return subprocess.run([str(BIN / "loop"), "run", str(CONTRACT), "-s", "6@policy:random",
+        return subprocess.run([str(BIN / "loop"), "run", str(CONTRACT), "-s", "7@policy:random",
                                "--quiet", *args], cwd=tmp_path, capture_output=True, text=True,
                               timeout=180, stdin=subprocess.DEVNULL)
     paused = run("--stop-at", "tick=4")
@@ -290,7 +294,7 @@ def test_no_banned_words_and_size_budget() -> None:
     for path in (CONTRACT, Path(__file__)):
         words = re.findall(r"[A-Za-z_]+", path.read_text())
         assert not [w for w in words if banned.fullmatch(w)], path
-    assert len(CONTRACT.read_text().splitlines()) <= 240
+    assert len(CONTRACT.read_text().splitlines()) <= 260
     assert mafia.Mafia.name == "mafia"
 
 

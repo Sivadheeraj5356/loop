@@ -9,7 +9,7 @@ LOOP = Path(sys.executable).parent / "loop"
 
 
 def test_cli_init_scaffolds_and_runs_all_four_templates(tmp_path: Path) -> None:
-    for tpl, seats in (("figgie", 4), ("mafia", 6), ("pandemic", 4), ("pit", 4)):
+    for tpl, seats in (("figgie", 4), ("mafia", 7), ("pandemic", 4), ("pit", 4)):
         proc = subprocess.run(
             [str(LOOP), "init", "-t", tpl],
             cwd=tmp_path, capture_output=True, text=True, check=True,
