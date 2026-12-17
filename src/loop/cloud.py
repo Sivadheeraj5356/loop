@@ -188,8 +188,7 @@ async def _via_sandbox(out_dir: Path, close: Callable[[], Any], *steps: Callable
 async def _run_daytona(bundle: dict[str, Any], out_dir: Path) -> None:
     client = await asyncio.to_thread(_sdk("daytona").Daytona)
     sandbox = await asyncio.to_thread(client.create)
-    await _via_sandbox(
-        out_dir, lambda: client.delete(sandbox),
+    await _via_sandbox(out_dir, lambda: client.delete(sandbox),
         lambda: sandbox.fs.upload_file(bundle["archive"], REMOTE_BUNDLE),
         lambda: sandbox.process.exec(f"bash -c {shlex.quote(_remote_script())}",
                                      env=_worker_env(), timeout=WORKER_TIMEOUT_SEC),
@@ -203,8 +202,7 @@ async def _run_modal(bundle: dict[str, Any], out_dir: Path) -> None:
         modal.Sandbox.create, app=modal.App.lookup("loop-cloud", create_if_missing=True),
         image=modal.Image.debian_slim().pip_install(*pkgs),
         secrets=[modal.Secret.from_dict(_worker_env())], timeout=WORKER_TIMEOUT_SEC)
-    await _via_sandbox(
-        out_dir, sandbox.terminate,
+    await _via_sandbox(out_dir, sandbox.terminate,
         lambda: sandbox.filesystem.write_bytes(bundle["archive"], REMOTE_BUNDLE),
         lambda: sandbox.exec("bash", "-c", _remote_script()).wait(),
         lambda: sandbox.filesystem.read_bytes(REMOTE_TRIAL_TGZ))
