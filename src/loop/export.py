@@ -1,6 +1,7 @@
-"""Read-only views of finished runs (ATIF-v1.8 export, zero-dependency HTML replay, terminal
-text), strictly through `core.redact()`: `kernel` is refused, `seq` is the redacted 0..N-1,
-`seats/<id>/` sidecars only for `seat:<id>`. Nothing is ever written inside `runs/`."""
+"""Read-only views of finished runs (ATIF-v1.8, zero-dependency HTML replay, terminal text)
+through `core.redact()`: `kernel` is refused, `seq` is the redacted 0..N-1, sidecars only for
+their `seat:<id>`; the replay alone adds `all` (every seat's private events + owners and thought
+streams, never a `kernel` one). Nothing is ever written inside `runs/`."""
 
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ import shutil
 import statistics
 import sys
 import tempfile
+import webbrowser
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -88,8 +90,7 @@ ATIF_SCHEMA: dict[str, Any] = {"$schema": "https://json-schema.org/draft/2020-12
                                "total_cost_usd": _opt("number"), "extra": _EXTRA}, nullable=True),
         "continued_trajectory_ref": _opt("string"), "extra": _EXTRA,
         "subagent_trajectories": {"type": ["array", "null"], "items": {"$ref": "#"}},
-    }, "schema_version", "agent", "steps"),
-}
+    }, "schema_version", "agent", "steps")}
 
 
 def validate_atif(traj: dict[str, Any]) -> None:
@@ -117,7 +118,9 @@ def _view(trial_dir: Path, lens: str) -> tuple[list[Event], dict[str, Any] | Non
     """The trial's events through `lens` and its outcome's public projection (if sealed)."""
     outcome = read_result(trial_dir)
     raw = read_events(trial_dir / EVENTS_FILE) if (trial_dir / EVENTS_FILE).is_file() else []
-    events = [Event.from_dict(_scrub(e.to_dict())) for e in redact(raw, lens)]  # kind, data, all
+    seen = [e for e in raw if e.vis == "public" or isinstance(e.vis, tuple)] if lens == "all" else (
+        redact(raw, lens))  # `all` is only ever reached from `render_html`
+    events = [Event.from_dict(_scrub(e.to_dict()) | {"seq": i}) for i, e in enumerate(seen)]
     return events, None if outcome is None else _scrub(outcome.public())
 
 
@@ -187,7 +190,7 @@ def _inert_json(obj: Any) -> str:
 
 def render_html(target: Path, lens: str = "public") -> str:
     """A self-contained HTML replay of a job (or one trial) through `lens`; writes nothing."""
-    seat_id = _seat_of(lens)
+    seat_id = None if lens == "all" else _seat_of(lens)
     job_id, dirs = trial_dirs(Path(target))
     trials = []
     for trial_dir in dirs:
@@ -195,9 +198,15 @@ def render_html(target: Path, lens: str = "public") -> str:
         entry: dict[str, Any] = {"trial_id": trial_dir.name, "outcome": outcome,
             "metric_order": list((outcome or {}).get("metrics") or {}), "events": [
                 {"seq": e.seq, "kind": e.kind, "seat": e.seat, "ts": e.ts, "data": e.data,
-                 "private": e.vis != "public"} for e in events]}
+                 "private": e.vis != "public"} | ({"owners": list(e.vis)} if lens == "all" and
+                                                  e.vis != "public" else {}) for e in events]}
         if seat_id is not None:
             entry["sidecars"] = _sidecars(trial_dir, seat_id)
+        if lens == "all":  # every seat's own thought stream, token-scrubbed like a seat lens
+            seats = next((e.data.get("seats") for e in events if e.kind == "trial.start"), None)
+            entry["all_sidecars"] = {s: {"calls": c.get("calls.jsonl", []), "stdout": c.get(
+                "stdout.log", [])} for s in map(str, seats or ()) if re.fullmatch(r"\w[\w.-]*", s)
+                for c in [_sidecars(trial_dir, s)]}
         trials.append(entry)
     page = bundled_text("viewer.html", "src/loop/viewer.html")
     fill = {"JOB": html.escape(job_id), "LENS": html.escape(lens), "COUNT": str(len(trials)),
@@ -684,11 +693,9 @@ def aggregate_metrics(trials: list[dict[str, Any]]) -> dict[str, Any]:
 
 def format_aggregate_lines(agg: dict[str, Any]) -> list[str]:
     """The `aggregate (N trials):` block of `loop inspect --summary`."""
-    lines = [f"aggregate ({agg['trials']} trials, {agg['completed']} completed):"]
-    lines += [f"  {clean(k)}: mean={_short(m['mean'])} std={_short(m['std'])} "
-              f"min={_short(m['min'])} max={_short(m['max'])} n={m['n']}"
-              for k, m in agg["metrics"].items()]
-    return lines
+    return [f"aggregate ({agg['trials']} trials, {agg['completed']} completed):", *(
+        f"  {clean(k)}: mean={_short(m['mean'])} std={_short(m['std'])} min={_short(m['min'])} "
+        f"max={_short(m['max'])} n={m['n']}" for k, m in agg["metrics"].items())]
 
 
 def _trial_block(t: dict[str, Any], lens: str, summary: bool, raw: bool, c: bool) -> list[str]:
@@ -729,8 +736,7 @@ def render_inspect_text(trials: list[dict[str, Any]], lens: str, *, summary: boo
 def write_out(text: str, output: Path | None, *sealed: Path) -> None:
     """Print an export, or write it to `output`: never inside any `sealed` run directory."""
     if output is None:
-        print(text)
-        return
+        return print(text)
     here, real = Path(os.path.abspath(output)), output.resolve()
     if any(real.is_relative_to(s.resolve()) or any(  # samefile: case-insensitive disks, links
             p.exists() and s.exists() and os.path.samefile(p, s)
@@ -750,8 +756,6 @@ def write_out(text: str, output: Path | None, *sealed: Path) -> None:
 
 def open_html_view(run: Path, lens: str, output: Path | None, *sealed: Path) -> Path:
     """Write a trial/job HTML replay outside sealed `runs/` and open it in the default browser."""
-    import webbrowser
-
     dest = output or Path(tempfile.gettempdir()) / f"loop-view-{run.name}.html"
     write_out(render_html(run, lens), dest, *sealed)
     webbrowser.open(dest.resolve().as_uri())
