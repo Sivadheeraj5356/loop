@@ -31,7 +31,7 @@ AsJson = Annotated[bool, Opt("--json", help="Print one JSON object.")]
 OutFile = Annotated[Path | None, Opt("--output", "-o", help="Write here instead of stdout.")]
 Template = Annotated[str | None, Opt("-t", "--template", help="figgie | mafia | pandemic | pit")]
 TEMPLATES = {"figgie": (4, "# [params]\n# seats = 4  # 4 or 5\n# rounds = 1\n# ticks = 20"),
-             "mafia": (6, "# [params]\n# seats = 6  # 6..9 (2 Mafia, Doc, Det)\n# max_days = 6"),
+             "mafia": (7, "# [params]\n# seats = 7  # 6..9 (2 Mafia)\n# debate_rounds = 2"),
              "pandemic": (4, '# [params]\n# max_rounds = 12\n# difficulty = "normal"  # or "hard"'),
              "pit": (4, "[params]  # loop run pit --set max_actions=200\nseats = 4  # 3..5\n"
                         "duration_s = 30.0  # wall-clock floor\nmax_actions = 60")}
@@ -469,9 +469,10 @@ def _emit_export(target: str, output: Path | None, build: Any,
 
 
 @app.command()
-def view(target: Target, lens: Lens = "public", output: OutFile = None,
+def view(target: Target, lens: Annotated[str, Opt(help="public | all | seat:<id>")] = "public",
+         output: OutFile = None,
          browser: Annotated[bool, Opt("--open", help="Save & open in browser.")] = False) -> None:
-    """Render a self-contained HTML replay of a job or trial."""
+    """Render a self-contained HTML replay (`--lens all`: every hand and thought stream)."""
     _emit_export(target, output, lambda ex, run: ex.render_html(run, lens),
                  lens if browser else None)
 
