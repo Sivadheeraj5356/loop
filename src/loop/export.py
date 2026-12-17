@@ -1,7 +1,5 @@
-"""Read-only views of finished runs (ATIF-v1.8, zero-dependency HTML replay, terminal text)
-through `core.redact()`: `kernel` is refused, `seq` is the redacted 0..N-1, sidecars only for
-their `seat:<id>`; the replay alone adds `all` (every seat's private events + owners and thought
-streams, never a `kernel` one). Nothing is ever written inside `runs/`."""
+"""Read-only views of finished runs (ATIF-v1.8, HTML replay, terminal) through `core.redact()`:
+`kernel` refused; replay adds `all` (all seats' private events & thoughts, never `kernel`)."""
 
 from __future__ import annotations
 

@@ -1,5 +1,4 @@
-"""Authoring kit: `TurnContract` (rounds) and `LiveContract` (a continuous floor) over Pydantic
-models + four plain helpers; docstrings (summary, "Visibility: ...", example) feed kit_catalog."""
+"""Authoring kit: `TurnContract`, `LiveContract` & four plain helpers for `kit_catalog`."""
 
 from __future__ import annotations
 
@@ -18,10 +17,8 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from loop.core import ActionAck, ActionSpec, EnvContext, Event, Outcome, schema_error
 
-_PLACES = Decimal("0.000001")  # the finest amount a ledger moves
-_LIMIT = Decimal(10) ** 12  # with _PLACES, every sum stays exact within Decimal's 28 digits
-Simultaneous = "simultaneous"  # every active seat acts each tick, then `step` runs once
-Sequential = "sequential"  # one seat acts per tick, rotating through the active seats
+_PLACES, _LIMIT = Decimal("0.000001"), Decimal(10) ** 12  # exact within Decimal's 28 digits
+Simultaneous, Sequential = "simultaneous", "sequential"  # tick schedules
 
 
 class KitError(ValueError):
@@ -386,14 +383,17 @@ class _ContractKit:
     def phase_actions(self, state: ContractState, seat_id: str) -> Sequence[type[BaseModel]]:
         return self.actions  # override: the tools legal for `seat_id` in this state
 
+    def catalog(self) -> tuple[ActionSpec, ...]:
+        return tuple(spec for spec, _ in self._tools.values())
+
     def action_specs(self, seat_id: str) -> tuple[ActionSpec, ...]:
         live = self.phase_actions(self.state, seat_id) if hasattr(self, "state") else self.actions
         return tuple(spec for spec, model in self._tools.values() if model in live)
 
     def save_state(self) -> dict[str, Any]:
-        return {"state": self.state.model_dump(mode="json"),
-                "helpers": {name: helper.to_state() for name, helper in vars(self).items()
-                            if callable(getattr(helper, "to_state", None))}}
+        return {"state": self.state.model_dump(mode="json"), "helpers": {
+            n: h.to_state() for n, h in vars(self).items() if callable(getattr(h, "to_state", None))
+        }}
 
     def restore_state(self, state: dict[str, Any]) -> None:
         self._restored = (self.State.model_validate(state["state"]), state.get("helpers", {}))

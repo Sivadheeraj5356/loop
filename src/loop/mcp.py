@@ -1,6 +1,5 @@
 """Capability-URL MCP bridge: one seat's `ActionPort` as stateless Streamable HTTP. Each
-`POST /mcp/<token>` is one JSON-RPC message, one JSON reply. The unguessable URL token is the only
-credential (some agent CLIs cannot send headers), so it is scrubbed from anything kept."""
+`POST /mcp/<token>` is one JSON-RPC reply; unguessable tokens are scrubbed from logs."""
 
 from __future__ import annotations
 
@@ -27,11 +26,9 @@ INSTRUCTIONS = ("You occupy one seat in a multi-agent contract. Call await_turn(
                 "when the status is 'ended'.")
 AWAIT_TURN = {
     "name": "await_turn",
-    "description": "Wait for news in the contract: returns the events you may see past `cursor`, "
-                   "and a turn_id once you owe an action. Follow the returned hint.",
+    "description": "Wait for news past `cursor`; returns a turn_id once you owe an action.",
     "inputSchema": {"type": "object", "additionalProperties": False, "properties": {"cursor": {
-        "type": "integer", "minimum": 0, "default": 0,
-        "description": "The cursor of your last await_turn result."}}}}
+        "type": "integer", "minimum": 0, "default": 0, "description": "Last cursor."}}}}
 TURN_ID = {"type": "string", "description": "The turn_id of your latest 'ready' await_turn."}
 _METHODS = ("initialize", "notifications/initialized", "ping", "tools/list", "tools/call")
 
@@ -112,8 +109,9 @@ async def _await_turn(seat: _Seat, args: dict[str, Any]) -> dict[str, Any]:
     if isinstance(cursor, bool) or not isinstance(cursor, int) or cursor < 0:
         return _rejected("bad_cursor", "cursor must be a non-negative integer")
     obs = await seat.port.observe(seat.seat_id, min(cursor, sys.maxsize), seat.hold_sec)
+    live = [s.name for s in seat.port.action_specs(seat.seat_id)]
     hint = {"waiting": f"Call await_turn(cursor={obs.cursor}) again now.",
-            "ready": f"Call one action tool with turn_id={json.dumps(obs.action_token)}, then "
+            "ready": f"Call one of {live} with turn_id={json.dumps(obs.action_token)}, then "
                      f"await_turn(cursor={obs.cursor}).",
             "ended": "The contract has ended. Stop calling tools."}[obs.status]
     events = [{"seq": e.seq, "kind": e.kind, "seat": e.seat, "data": e.data} for e in obs.events]
@@ -187,8 +185,7 @@ class MCPBridge:
     async def __aenter__(self) -> MCPBridge:
         app = web.Application()
         app.router.add_route("*", "/mcp/{token:.*}", self._handle)
-        # No access log: it would write every capability URL. A hold still in flight at
-        # exit is cancelled after `shutdown_timeout` (a finished trial has none).
+        # No access log (would log capability URLs); in-flight holds cancel after shutdown_timeout.
         self._runner = web.AppRunner(app, access_log=None, shutdown_timeout=1.0)
         await self._runner.setup()
         await web.TCPSite(self._runner, self.host, self.port).start()
@@ -203,7 +200,11 @@ class MCPBridge:
 
     def register(self, seat_id: str, port: ActionPort, *, hold_sec: float = MAX_HOLD_SEC) -> str:
         """Mint a fresh token for `seat_id` (voiding any earlier one); return its public URL."""
-        tools = (AWAIT_TURN, *(_tool(spec) for spec in port.action_specs(seat_id)))
+        try:
+            specs = port.action_specs(seat_id, full=True)
+        except TypeError:
+            specs = port.action_specs(seat_id)
+        tools = (AWAIT_TURN, *(_tool(spec) for spec in specs))
         self.revoke(seat_id)
         token = secrets.token_urlsafe(32)
         self._seats[token] = _Seat(seat_id, port, max(0.0, min(hold_sec, MAX_HOLD_SEC)), tools)

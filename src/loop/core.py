@@ -486,9 +486,10 @@ class MediatedPort:
         return [s for s, spec in self.specs.items()
                 if spec.on_no_action == "void" and self._turn[s] and not self._accepted[s]]
 
-    def action_specs(self, seat_id: str) -> tuple[ActionSpec, ...]:
+    def action_specs(self, seat_id: str, *, full: bool = False) -> tuple[ActionSpec, ...]:
         with self._contract():
-            return tuple(self.env.action_specs(seat_id))
+            return tuple(self.env.catalog() if full and hasattr(self.env, "catalog")
+                         else self.env.action_specs(seat_id))
 
     async def observe(self, seat_id: str, cursor: int, timeout_s: float = 0.0) -> ObsBatch:
         """Return at once if there is news past `cursor`, a decision owed or the trial ended;
@@ -564,9 +565,9 @@ def seat_port(port: MediatedPort, seat_id: str) -> ActionPort:
     class SeatPort:
         __slots__ = ()
 
-        def action_specs(self, seat_id: str) -> tuple[ActionSpec, ...]:
+        def action_specs(self, seat_id: str, *, full: bool = False) -> tuple[ActionSpec, ...]:
             own(seat_id)
-            return port.action_specs(seat_id)
+            return port.action_specs(seat_id, full=full)
 
         async def observe(self, seat_id: str, cursor: int, timeout_s: float = 0.0) -> ObsBatch:
             own(seat_id)

@@ -798,3 +798,26 @@ def test_unrelated_contracts_stay_generic_with_a_story_under_every_lens(
         assert "{\"" not in got["story"] and "\":" not in got["story"]
     if name == "cards":
         assert "“nice try”" in got["story"]
+
+
+async def test_mcp_register_exposes_full_phase_action_catalog_for_mafia_and_pit() -> None:
+    """MCP freezes tools/list once at connect time, so phase_actions contracts must expose all
+    tools up front while await_turn's hint names the tools currently legal in this phase."""
+    from loop.core import MediatedPort, seat_port
+    from loop.mcp import MCPBridge, _dispatch
+
+    for name, n_seats, expected in (
+        ("mafia", 7, {"await_turn", "kill", "save", "investigate", "speak", "vote"}),
+        ("pit", 4, {"await_turn", "shout", "counter", "accept", "cancel", "corner"}),
+    ):
+        env = _contract(name)()
+        seats = tuple(f"seat_{i}" for i in range(n_seats))
+        port = MediatedPort(env, _trial(name, seats, seed=42))
+        await env.start(port.ctx)
+        async with MCPBridge() as bridge:
+            for sid in seats:
+                bridge.register(sid, seat_port(port, sid))
+                tok = bridge._tokens[sid]
+                listed = await _dispatch(bridge._seats[tok], "tools/list", {})
+                assert {t["name"] for t in listed["tools"]} == expected
+        await env.close(port.ctx)
