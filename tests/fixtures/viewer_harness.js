@@ -39,7 +39,8 @@ const find = (n, cls) => { const out = []; walk(n, x => { if (x.classList.contai
 vm.runInContext(code + `
 ;globalThis.__probe = () => ({stage: STAGE && STAGE.id, standKey, chaps: CHAPS.length, top: TOP, hilite: HILITE,
   series: SERIES.length && SERIES[0].name, refs: SERIES.length ? refsFor(SERIES[0]).map(r => r.v) : []});
-for (let i = 0; i < CHAPS.length; i++) { activeTick = i; renderTimeline(); }  // play every frame
+globalThis.__frames = [];
+for (let i = 0; i < CHAPS.length; i++) { activeTick = i; renderTimeline(); __frames.push(document.getElementById("stage").textContent); }  // play every frame
 activeTick = null; renderTimeline();`, ctx);
 const hero = ids.hero, probe = ctx.__probe();
 const text = n => n ? n.textContent : "";
@@ -47,4 +48,8 @@ console.log(JSON.stringify({...probe, warnings,
   title: text(find(hero, "hero-t")[0]), sub: text(find(hero, "hero-s")[0]), kpis: text(find(hero, "kpis")[0]),
   stand: text(find(hero, "hero-stand")[0]), flags: find(hero, "flags").length, you: text(find(hero, "you")[0]),
   strip: text(ids.strip), meta: text(ids.meta), tickLabel: text(ids["tick-label"]), lanes: ids["lane-pills"].childNodes.length,
-  chartTitle: text(ids["chart-title"]), stageHidden: ids.stage.hidden, stageText: text(ids.stage).slice(0, 400)}));
+  chartTitle: text(ids["chart-title"]), stageHidden: ids.stage.hidden, stageText: text(ids.stage).slice(0, 400),
+  frames: ctx.__frames, blurb: ids.blurb.hidden ? "" : text(ids.blurb), thoughts: ids.thoughts.hidden ? "" : text(ids.thoughts),
+  story: text(ids.story), theme: document.documentElement.getAttribute("data-theme"), themeBtn: text(ids["theme-btn"]),
+  persp: ids.persp.hidden ? [] : ids.persp.childNodes.map(b => {  // every perspective, clicked in turn: its final table
+    b.click(); return {label: text(b), stage: text(ids.stage), thoughts: ids.thoughts.hidden ? "" : text(ids.thoughts)}; })}));
