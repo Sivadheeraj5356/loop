@@ -11,8 +11,7 @@ Inspired by Matt Leacock's Pandemic. `[params]`: `max_rounds = 12`, `outbreak_li
   then reshuffles the infection discards on top), then `infection_rate` cities get 1 cube.
 - A 4th cube is an outbreak: +1 cube to every neighbour, chaining, each city at most once.
 - Hands are private (`vis=(seat,)`): coordinate on the board to meet up, `share`, and `cure`.
-- WIN: all 3 strains cured. LOSE: outbreak limit, cube shortage, empty player deck, round limit.
-"""
+- WIN: all 3 strains cured. LOSE: outbreak limit, cube shortage, empty player deck, round limit."""
 from __future__ import annotations
 
 from typing import Any, Literal
@@ -39,7 +38,8 @@ NEED = {"scientist": 3}  # cards per cure; everyone else needs 4
 DEFAULTS = {"max_rounds": 12, "outbreak_limit": 6, "cube_supply": 12, "actions_per_round": 2}
 RATES = (2, 2, 3, 3, 4)  # infection rate track, advanced by each epidemic
 EPIDEMIC, START_CITY, HAND_LIMIT = "epidemic", "atlanta", 7
-RULES = " ".join(__doc__[__doc__.index("Inspired"):].split())  # the rules above, one line
+RULES = "Pandemic: 4 specialists race to cure 3 diseases on 12 linked cities. " + " ".join(
+    __doc__[__doc__.index("4 public"):].replace("`", "").replace("- ", "").split())
 
 
 class Turn(Action):
@@ -95,8 +95,7 @@ def infect(state: PandemicState, city: str, strain: str, n: int, emit: Any) -> N
 
 class Pandemic(TurnContract):
     name = "pandemic"
-    actions = (Turn,)
-    State = PandemicState
+    actions, State = (Turn,), PandemicState
     free_text = True  # enables the PublicBoard team channel
 
     def seats(self, params: dict[str, Any]) -> tuple[SeatSpec, ...]:
@@ -141,9 +140,9 @@ class Pandemic(TurnContract):
                 "infection_rate": state.rate, "player_deck": len(state.decks["player"]),
                 "hand_sizes": {s: len(h) for s, h in state.hands.items()}}
 
-    def _hands(self, state: PandemicState, emit: Any) -> None:
-        for seat, hand in state.hands.items():
-            emit("private.hand", {"hand": list(hand)}, vis=(seat,), seat=seat)
+    def _hands(self, state: PandemicState, emit: Any, *seats: str) -> None:  # all if none named
+        for seat in seats or tuple(state.hands):
+            emit("private.hand", {"hand": list(state.hands[seat])}, vis=(seat,), seat=seat)
 
     def opening(self, state: PandemicState, emit: Any) -> None:
         """Emit the live world, each seat's private hand, and replay board posts (`--from` safe)."""
@@ -204,6 +203,8 @@ class Pandemic(TurnContract):
             info = {"strain": m.strain}
         state.stats["actions_taken"] += m.kind != "pass"
         emit("action", {"seat": seat, "role": ROLE[seat], "kind": m.kind, "at": here, **info})
+        if m.kind in ("build_station", "share", "cure"):  # the hands this action changed
+            self._hands(state, emit, seat, *((m.to_seat,) if m.kind == "share" else ()))
         for strain in state.cured if ROLE[seat] == "medic" else ():
             if self._treat(state, state.pos[seat], strain, 3):
                 emit("auto.clear", {"seat": seat, "city": state.pos[seat], "strain": strain})
@@ -221,14 +222,14 @@ class Pandemic(TurnContract):
                 return self._finish(state, emit)
         if (state.tick + 1) % state.cfg["actions_per_round"] == 0:
             self._end_round(state, rng, emit)
-        self._hands(state, emit)
         return self._finish(state, emit) if state.lost else None
 
     def _draw(self, state: PandemicState, seat: str, rng: Any, emit: Any) -> None:
         card = state.decks["player"].pop(0)
         emit("draw", {"seat": seat, "epidemic": card == EPIDEMIC})
         if card != EPIDEMIC:
-            return self._give(state, seat, card, emit)
+            self._give(state, seat, card, emit)
+            return self._hands(state, emit, seat)  # the drawer's hand, right as the card lands
         state.stats["epidemics_triggered"] += 1
         self._infect_top(state, 3, emit, bottom=True)
         d = state.decks  # intensify: the shuffled discards go back on top of the infection deck

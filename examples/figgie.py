@@ -12,6 +12,7 @@ Official Jane Street Figgie rules (verified against figgie.com & live app v1.3.7
   cancel own quote, or pass. You may hold a two-sided market (bid < offer) and update your own
   top-of-book quote in either direction; crossing quotes fill at the resting quote's price; no
   short selling or self-trading. Every trade immediately cancels ALL quotes across ALL four suits.
+  Any order may carry a short public `say` (table talk), shown on its `quote` / `trade` event.
 - Settlement: $10 per goal-suit card from the $200 pot, plus the remainder ($100 for 10-card goal,
   $120 for 8-card goal) to the seat(s) holding the most goal-suit cards (split evenly on ties).
 """
@@ -62,6 +63,8 @@ class Order(Action):
         default="spades", description="Card suit (ignored on pass).")
     price: int = Field(
         default=10, ge=1, le=99, description="Integer quote price $1-$99 (used by bid/offer).")
+    say: str = Field(default="", max_length=160, description=(
+        "Optional public table talk shown with your quote or trade (bluff, signal, haggle)."))
 
 
 class FiggieState(ContractState):
@@ -118,7 +121,8 @@ class Figgie(TurnContract):
     name = "figgie"
     actions = (Order,)
     State = FiggieState
-    # free_text = True  # uncomment only if adding PublicBoard() or PrivateDMs() table chat
+    free_text = True  # `Order.say`: public table talk on quotes and trades
+    _said: dict[str, str] = {}  # {"say": ...} of the order being applied, or {} when silent
 
     def seats(self, params: dict[str, Any]) -> tuple[SeatSpec, ...]:
         n_seats, _, _ = _config(params)
@@ -239,7 +243,8 @@ class Figgie(TurnContract):
         state.trades += 1
         state.bids.clear()  # official Figgie rule: every trade cancels ALL quotes across ALL suits
         state.offers.clear()
-        emit("trade", {"buyer": buyer, "seller": seller, "suit": suit, "price": price})
+        emit("trade", {"buyer": buyer, "seller": seller, "suit": suit, "price": price,
+                       **self._said})
         for s in (buyer, seller):
             emit("hand.update", {
                 "hand": dict(state.hands[s]), "cash": float(self.ledger.balances[s]),
@@ -253,6 +258,7 @@ class Figgie(TurnContract):
         start_offers: dict[str, tuple[Any, ...]],
     ) -> None:
         suit, kind = move.suit, move.kind
+        self._said = {"say": say} if (say := move.say.strip()) else {}
         if kind == "buy" and state.trades == start_trades and suit in start_offers:
             if (ask := state.offers.get(suit)) and ask[1] <= start_offers[suit][1]:
                 self._fill(state, seat, ask[0], suit, ask[1], emit)
@@ -275,7 +281,7 @@ class Figgie(TurnContract):
             del state.offers[suit]
             removed = True
         if removed:
-            emit("quote", {"kind": "cancel", "seat": seat, "suit": suit})
+            emit("quote", {"kind": "cancel", "seat": seat, "suit": suit, **self._said})
 
     def _bid(self, state: FiggieState, seat: str, suit: str, price: int, emit: Any) -> None:
         ask = state.offers.get(suit)
@@ -288,7 +294,8 @@ class Figgie(TurnContract):
             cur is None or cur[0] == seat or price > cur[1]
         ):
             state.bids[suit] = [seat, price]
-            emit("quote", {"kind": "bid", "seat": seat, "suit": suit, "price": price})
+            emit("quote", {"kind": "bid", "seat": seat, "suit": suit, "price": price,
+                           **self._said})
 
     def _offer(self, state: FiggieState, seat: str, suit: str, price: int, emit: Any) -> None:
         bid = state.bids.get(suit)
@@ -299,7 +306,8 @@ class Figgie(TurnContract):
         cur = state.offers.get(suit)
         if cur is None or cur[0] == seat or price < cur[1]:
             state.offers[suit] = [seat, price]
-            emit("quote", {"kind": "offer", "seat": seat, "suit": suit, "price": price})
+            emit("quote", {"kind": "offer", "seat": seat, "suit": suit, "price": price,
+                           **self._said})
 
     def _settle_round(self, state: FiggieState, emit: Any, rng: Any = None) -> None:
         seats, goal = _seat_ids(state.n_seats), state.goal_suit
