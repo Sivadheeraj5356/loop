@@ -1468,7 +1468,7 @@ async def test_random_seat_backs_off_after_a_rejection() -> None:
 
         async def observe(self, seat: str, cursor: int, timeout: float = 0.0) -> Any:
             self.calls += 1
-            if self.calls > 2:
+            if self.calls > 5:
                 return ObsBatch("ended", cursor, None, [])
             return ObsBatch("running", cursor, f"{seat}:1", [])
 
@@ -1488,4 +1488,4 @@ async def test_random_seat_backs_off_after_a_rejection() -> None:
         await random_seat("seat_0", Port(), random.Random(1))  # type: ignore[arg-type]
     finally:
         core.asyncio.sleep = orig  # type: ignore[assignment]
-    assert 0.005 in sleeps
+    assert sleeps == [0, 0, 0, 0.005, 0.005]  # yields on 3 misses, backs off from the 4th

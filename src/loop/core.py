@@ -1,8 +1,6 @@
-"""Stdlib-only kernel: events, seats, visibility lenses, named RNG and the trial runtime.
-
-One trial is one `run_trial()` call: the kernel owns the event log, hands every seat a port
-scoped to its own redacted view, and funnels every action through a single-writer lock.
-"""
+"""Stdlib-only kernel: events, seats, visibility lenses, named RNG and the trial runtime. One
+trial is one `run_trial()` call: the kernel owns the event log, hands every seat a port scoped
+to its own redacted view, and funnels every action through a single-writer lock."""
 
 from __future__ import annotations
 
@@ -263,8 +261,7 @@ def make_rng(seed: int, branch: str, stream: str, key: Any) -> random.Random:
 
 _TYPES: dict[str, tuple[type, ...]] = {
     "object": (dict,), "array": (list,), "string": (str,), "boolean": (bool,),
-    "integer": (int,), "number": (int, float), "null": (type(None),),
-}
+    "integer": (int,), "number": (int, float), "null": (type(None),)}
 _SIZE_BOUNDS = {"string": ("minLength", "maxLength"), "array": ("minItems", "maxItems")}
 _BOUNDED = (*_SIZE_BOUNDS, "integer", "number")
 
@@ -374,7 +371,7 @@ def random_payload(schema: dict[str, Any], rng: random.Random,
 async def random_seat(seat_id: str, port: ActionPort, rng: random.Random) -> None:
     """`policy:random`: whenever the seat owes a decision, take a uniformly sampled action.
     The `py=<mod>:<fn>` seat contract: `observe` until `obs.status == "ended"`, `act` on a token."""
-    cursor = 0
+    cursor = rejects = 0
     while True:
         obs = await port.observe(seat_id, cursor, OBSERVE_SEC)
         cursor = obs.cursor
@@ -384,7 +381,8 @@ async def random_seat(seat_id: str, port: ActionPort, rng: random.Random) -> Non
             spec = rng.choice(port.action_specs(seat_id))
             ack = await port.act(seat_id, obs.action_token, spec.name,
                                  random_payload(spec.json_schema, rng))
-            await asyncio.sleep(0 if ack.status == "accepted" else 0.005)  # backoff on rejection
+            rejects = 0 if ack.status == "accepted" else rejects + 1  # yield on the first 3 misses,
+            await asyncio.sleep(0 if rejects <= 3 else 0.005)  # back off only once truly stuck
 
 
 class MediatedPort:
