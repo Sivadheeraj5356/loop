@@ -1,7 +1,8 @@
 """v0.2.11: playtest feedback on the native starter contracts, checked on real events.
 
-Mafia seats 7 with two debate rounds a day; Pit has floor talk and partial counter-offers;
-Figgie quotes and trades carry table talk; Pandemic re-sends a private hand the moment it changes.
+Mafia seats 7 and debates until someone calls a strict-majority vote; Pit has floor talk and
+partial counter-offers; Figgie quotes and trades carry table talk; Pandemic re-sends a private
+hand the moment it changes.
 """
 
 from __future__ import annotations
@@ -104,19 +105,20 @@ def test_mafia_defaults_to_seven_seats_and_plain_rules_naming_every_role() -> No
     assert {s.role for s in Mafia().seats({})} == {"player"}  # roles stay secret
     rules = mod.RULES
     assert "`" not in rules and "*" not in rules and "#" not in rules
-    for fact in ("2 Mafia", "1 Doctor", "1 Detective", "3 Villagers", "two debate rounds",
-                 "Town wins", "Mafia wins", "draw"):
+    for fact in ("2 Mafia", "1 Doctor", "1 Detective", "3 Villagers", "calls a vote",
+                 "strict majority", "revotes", "Town wins", "Mafia wins", "draw"):
         assert fact in rules, fact
     for n in (6, 8, 9):
         assert len(Mafia().seats({"seats": n})) == n
 
 
-def test_mafia_debate_rounds_param_is_validated() -> None:
+def test_mafia_round_limits_are_validated() -> None:
     Mafia = _contract("mafia")
-    for bad in (0, -2, 1.5, True, "2", None):
-        with pytest.raises(ValueError, match="debate_rounds"):
-            Mafia().seats({"debate_rounds": bad})
-    assert len(Mafia().seats({"debate_rounds": 1})) == 7
+    for key in ("max_debate_rounds", "max_vote_rounds"):
+        for bad in (0, -2, 1.5, True, "2", None):
+            with pytest.raises(ValueError, match=key):
+                Mafia().seats({key: bad})
+        assert len(Mafia().seats({key: 1})) == 7
 
 
 async def test_mafia_seven_seat_table_deals_two_mafia_doctor_detective_three_villagers() -> None:
@@ -131,10 +133,11 @@ async def test_mafia_seven_seat_table_deals_two_mafia_doctor_detective_three_vil
         cards = {e.vis[0]: e.data["role"] for e in log if e.kind == "private.role"}
         assert cards == roles  # each seat learns only its own card, privately
         table = next(e.data for e in log if e.kind == "table.open")
-        assert table["seats"] == 7 and table["debate_rounds"] == 2
+        assert table["seats"] == 7 and table["max_debate_rounds"] == 4
+        assert (table["max_days"], table["max_vote_rounds"]) == (8, 3)
 
 
-async def test_mafia_each_day_runs_two_debate_rounds_before_the_vote() -> None:
+async def test_mafia_debate_runs_to_the_round_cap_when_nobody_calls_the_vote() -> None:
     Mafia, seats = _contract("mafia"), _mafia_seats(7)
     out, log = await _run(Mafia(), _trial("mafia", seats, 5), dict.fromkeys(seats, _talker))
     assert out.status == "completed", out
@@ -143,19 +146,21 @@ async def test_mafia_each_day_runs_two_debate_rounds_before_the_vote() -> None:
     alive_at_vote = [len(e.data["alive"]) for e in log
                      if e.kind == "phase.next" and e.data["phase"] == "vote"]
     for (_day, rounds, posts), alive in zip(days, alive_at_vote, strict=True):
-        assert rounds == [2] and posts == 2 * alive  # everyone alive speaks in both rounds
+        assert rounds == [2, 3, 4] and posts == 4 * alive  # everyone speaks every round
     debate = next(e for e in log if e.kind == "phase.next" and e.data["phase"] == "debate")
     assert debate.vis == "public" and set(debate.data) == {"day", "phase", "round", "rounds",
                                                             "alive"}
-    assert debate.data["rounds"] == 2
+    assert debate.data["rounds"] == 4
     kinds = [e.data["phase"] for e in log if e.kind == "phase.next"]
-    assert kinds[:2] == ["debate", "vote"]  # round 2 opens, then the vote
+    assert kinds[:4] == ["debate", "debate", "debate", "vote"]  # rounds 2..4, then the vote
+    vote = next(e.data for e in log if e.kind == "phase.next" and e.data["phase"] == "vote")
+    assert vote["called_by"] == [] and vote["majority_needed"] == 4  # the cap, not a caller
 
 
 @pytest.mark.parametrize("rounds", [1, 3])
-async def test_mafia_debate_rounds_param_sets_the_rounds_per_day(rounds: int) -> None:
+async def test_mafia_max_debate_rounds_param_caps_the_rounds_per_day(rounds: int) -> None:
     Mafia, seats = _contract("mafia"), _mafia_seats(7)
-    out, log = await _run(Mafia(), _trial("mafia", seats, 5, debate_rounds=rounds),
+    out, log = await _run(Mafia(), _trial("mafia", seats, 5, max_debate_rounds=rounds),
                           dict.fromkeys(seats, _talker))
     assert out.status == "completed", out
     alive_at_vote = [len(e.data["alive"]) for e in log
@@ -736,6 +741,8 @@ def test_all_hands_play_shows_live_hands_rules_and_a_story_for_each_starter(
         assert all(r in first for r in ("mafia", "doctor", "detective", "villager")), first
         assert "doctor" not in _studio(tmp_path, studio_jobs[name], "public")["frames"][0]
         assert any("🤫" in f for f in got["frames"])  # the Mafia's night whispers
+        assert any("votes for majority — revoting" in f and "needed for majority" in f
+                   for f in got["frames"])  # a split ballot shows the tally, then revotes
         assert not any("🤫" in f for f in _studio(tmp_path, studio_jobs[name], "public")["frames"])
     else:  # every hand, on every frame; the public (and one seat's) view hides them again
         assert not any("hand hidden" in f for f in got["frames"][1:])

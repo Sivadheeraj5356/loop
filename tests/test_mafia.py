@@ -110,9 +110,10 @@ def test_bad_params_are_refused() -> None:
             mafia.Mafia().seats({"seats": bad})
     with pytest.raises(ValueError):
         mafia.Mafia().seats({"max_days": 0})
-    for bad in (0, -1, 2.0, True, "2"):
-        with pytest.raises(ValueError, match="debate_rounds"):
-            mafia.Mafia().seats({"debate_rounds": bad})
+    for key in ("max_debate_rounds", "max_vote_rounds"):
+        for bad in (0, -1, 2.0, True, "2"):
+            with pytest.raises(ValueError, match=key):
+                mafia.Mafia().seats({key: bad})
     assert len(mafia.Mafia().seats({})) == 7  # the default table
 
 
@@ -227,7 +228,7 @@ def test_town_wins_by_voting_out_the_last_mafia() -> None:
 
 
 def test_vote_tie_eliminates_nobody_and_mafia_wins_at_parity() -> None:
-    env, st = _env(ROLES6, phase="vote")
+    env, st = _env(ROLES6, phase="vote", max_vote_rounds=1)
     tie = {"seat_0": "seat_4", "seat_1": "seat_4", "seat_2": "seat_0", "seat_3": "seat_0",
            "seat_4": "abstain", "seat_5": "abstain"}
     assert env.step(st, {s: mafia.Vote(target=t) for s, t in tie.items()}, None,
@@ -241,10 +242,79 @@ def test_vote_tie_eliminates_nobody_and_mafia_wins_at_parity() -> None:
 
 
 def test_max_days_ends_in_a_draw() -> None:
-    env, st = _env(ROLES6, phase="vote", max_days=1)
+    env, st = _env(ROLES6, phase="vote", max_days=1, max_vote_rounds=1)
     out = env.step(st, {s: mafia.Vote(target="abstain") for s in st.alive}, None,
                    lambda *a, **k: None)
     assert out.metrics["draw"] == 1.0 and out.metrics["winner"] == 0.5
+
+
+def _speak(env: Any, st: Any, callers: set[str]) -> list[tuple[str, dict]]:
+    log: list[tuple[str, dict]] = []
+    acts = {s: mafia.Speak(message=f"{s} speaks", call_vote=s in callers) for s in st.alive}
+    assert env.step(st, acts, None, lambda k, d, **kw: log.append((k, d))) is None
+    return [(k, d) for k, d in log if k == "phase.next"]
+
+
+def test_debate_continues_until_a_living_player_calls_the_vote() -> None:
+    env, st = _env(ROLES6, phase="debate")
+    for want in (2, 3):  # nobody calls: the debate goes on, round by round
+        ((_, nxt),) = _speak(env, st, set())
+        assert (st.phase, st.debate_round, nxt["phase"], nxt["round"]) == ("debate", want,
+                                                                           "debate", want)
+    ((_, nxt),) = _speak(env, st, {"seat_4", "seat_2"})
+    assert (st.phase, st.debate_round, st.vote_round) == ("vote", 1, 1)
+    assert nxt["phase"] == "vote" and nxt["called_by"] == ["seat_2", "seat_4"]
+    assert nxt["majority_needed"] == 4 and nxt["vote_rounds"] == 3
+    assert len(env.board.posts) == 3 * 6
+    env, st = _env(ROLES6, phase="debate", max_debate_rounds=1)  # the cap still ends it
+    ((_, nxt),) = _speak(env, st, set())
+    assert st.phase == "vote" and nxt["called_by"] == []
+    assert mafia.Speak(message="hi").call_vote is False
+    assert "call_vote=True" in mafia.Speak.model_json_schema()["properties"]["call_vote"][
+        "description"]
+
+
+def _ballot(env: Any, st: Any, picks: dict[str, str]) -> tuple[Any, dict]:
+    log: list[tuple[str, dict]] = []
+    acts = {s: mafia.Vote(target=t, reason=f"{s} suspects {t}") for s, t in picks.items()}
+    out = env.step(st, acts, None, lambda k, d, **kw: log.append((k, d)))
+    return out, next(d for k, d in log if k == "votes")
+
+
+@pytest.mark.parametrize(("n", "needed"), [(7, 4), (6, 4), (5, 3), (4, 3), (3, 2)])
+def test_majority_needed_is_a_strict_majority_of_the_living(n: int, needed: int) -> None:
+    roles = {f"seat_{i}": r for i, r in enumerate(
+        ["mafia", "doctor", "detective", "villager", "villager", "villager", "mafia"][:n])}
+    env, st = _env(roles, phase="vote", max_vote_rounds=1)
+    _, votes = _ballot(env, st, {s: "abstain" for s in roles})
+    assert votes["majority_needed"] == needed and votes["eliminated"] is None
+
+
+def test_plurality_without_majority_revotes_then_majority_eliminates() -> None:
+    env, st = _env(ROLES6, phase="vote")
+    plural = {"seat_0": "seat_4", "seat_1": "seat_4", "seat_2": "seat_4", "seat_3": "seat_0",
+              "seat_4": "seat_0", "seat_5": "abstain"}  # 3 of 6 is a plurality, not 4
+    out, votes = _ballot(env, st, plural)
+    assert out is None and len(st.alive) == 6 and (st.phase, st.day) == ("vote", 1)
+    assert votes["eliminated"] is None and votes["revote"] is True
+    assert (votes["majority_needed"], votes["vote_round"], st.vote_round) == (4, 1, 2)
+    assert votes["tally"] == {"seat_4": 3, "seat_0": 2}
+    assert votes["reasons"]["seat_3"] == "seat_3 suspects seat_0"
+    out, votes = _ballot(env, st, {**plural, "seat_5": "seat_4"})  # the town converges: 4 of 6
+    assert out is None and votes["eliminated"] == "seat_4" and votes["role"] == "villager"
+    assert votes["revote"] is False and votes["vote_round"] == 2
+    assert "seat_4" not in st.alive and st.graveyard == {"seat_4": "villager"}
+    assert (st.phase, st.day, st.vote_round) == ("night", 2, 1)
+
+
+def test_no_majority_after_max_vote_rounds_eliminates_nobody_and_night_falls() -> None:
+    env, st = _env(ROLES6, phase="vote", max_vote_rounds=2)
+    split = {"seat_0": "seat_4", "seat_1": "seat_4", "seat_2": "seat_0", "seat_3": "seat_0",
+             "seat_4": "seat_1", "seat_5": "seat_1"}
+    assert _ballot(env, st, split)[1]["revote"] is True and st.phase == "vote"
+    out, votes = _ballot(env, st, split)
+    assert out is None and votes["revote"] is False and votes["eliminated"] is None
+    assert len(st.alive) == 6 and (st.phase, st.day, st.vote_round) == ("night", 2, 1)
 
 
 # ------------------------------------------------------------------ pause / resume
@@ -294,7 +364,7 @@ def test_no_banned_words_and_size_budget() -> None:
     for path in (CONTRACT, Path(__file__)):
         words = re.findall(r"[A-Za-z_]+", path.read_text())
         assert not [w for w in words if banned.fullmatch(w)], path
-    assert len(CONTRACT.read_text().splitlines()) <= 260
+    assert len(CONTRACT.read_text().splitlines()) <= 290
     assert mafia.Mafia.name == "mafia"
 
 

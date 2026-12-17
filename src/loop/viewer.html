@@ -1202,7 +1202,7 @@ const MAFIA = {
   test: evs => evs.some(e => e.kind === "table.open" && Array.isArray(dd(e).alive) && typeof dd(e).phase === "string")
     && evs.some(e => e.kind === "dawn" || e.kind === "votes"),
   beat: e => ["dawn", "votes", "phase.next", "game.over", "board.post", "investigation", "mafia.target"].includes(e.kind),
-  init: () => ({alive: new Set(SEATS), dead: {}, roles: {}, phase: "night", day: 1, tally: null, votes: null, said: {}, whisper: {}, checks: {}, target: null, over: null, news: "", round: 1, rounds: null}),
+  init: () => ({alive: new Set(SEATS), dead: {}, roles: {}, phase: "night", day: 1, tally: null, votes: null, said: {}, whisper: {}, checks: {}, target: null, over: null, news: "", round: 1, rounds: null, need: null, ballot: 1, reasons: {}}),
   apply(st, e, d) {
     const out = (s, cause, role) => { if (!s) return; st.alive.delete(s); st.dead[s] = `${cause} · day ${d.day ?? st.day}`; if (role) st.roles[s] = role; };
     if (e.kind === "table.open" || e.kind === "phase.next") {
@@ -1210,16 +1210,20 @@ const MAFIA = {
       if (d.phase) st.phase = d.phase;
       if (d.day) st.day = d.day;
       if (d.round) st.round = d.round;
-      if (d.rounds || d.debate_rounds) st.rounds = d.rounds || d.debate_rounds;
-      if (d.phase === "night") { st.tally = null; st.votes = null; st.said = {}; st.whisper = {}; st.target = null; }
+      if (d.rounds || d.max_debate_rounds) st.rounds = d.rounds || d.max_debate_rounds;
+      if (d.majority_needed) { st.need = d.majority_needed; st.ballot = d.vote_round || 1; }
+      if (d.phase === "vote") st.news = listOf(d.called_by).length ? `${listOf(d.called_by).join(", ")} called the vote` : "the debate ran out of rounds";
+      if (d.phase === "night") { st.tally = null; st.votes = null; st.said = {}; st.whisper = {}; st.target = null; st.reasons = {}; }
     } else if (e.kind === "private.role" && e.seat) {
       st.roles[e.seat] = d.role;
       for (const p of listOf(d.partners)) st.roles[p] = d.role;
     } else if (e.kind === "dawn") { st.phase = "debate"; st.round = 1; st.day = d.day || st.day; st.news = d.message || ""; out(d.died, "night kill", d.role); }
     else if (e.kind === "dm") st.whisper[d.from] = `→ ${d.to}: ${d.text}`;
     else if (e.kind === "votes") {
-      st.tally = isObj(d.tally) ? d.tally : {}; st.votes = isObj(d.votes) ? d.votes : {};
-      st.news = d.eliminated ? `${d.eliminated} was voted out` : "nobody was voted out";
+      st.tally = isObj(d.tally) ? d.tally : {}; st.votes = isObj(d.votes) ? d.votes : {}; st.reasons = isObj(d.reasons) ? d.reasons : {};
+      if (d.majority_needed) st.need = d.majority_needed;
+      if (d.revote) st.ballot = (d.vote_round || st.ballot) + 1;
+      st.news = d.eliminated ? `${d.eliminated} was voted out` : d.revote ? `Need ${st.need} votes for majority — revoting` : "no majority: nobody was voted out";
       out(d.eliminated, "voted out", d.role);
     } else if (e.kind === "investigation") st.checks[d.target] = d.alignment;
     else if (e.kind === "mafia.target") st.target = d.target;
@@ -1231,14 +1235,14 @@ const MAFIA = {
   },
   render(st, beats) {
     const ring = el("div", "ring"), mid = el("div", "ring-c"), hit = new Set(beats.flatMap(e => [e.seat, dd(e).died, dd(e).eliminated, dd(e).target]));
-    const label = {night: `🌙 Night ${st.day}`, debate: `💬 Debate${st.rounds ? ` ${st.round}/${st.rounds}` : ""} · Day ${st.day}`, vote: `🗳️ Vote · Day ${st.day}`, over: `🏁 Game over · Day ${st.day}`}[st.phase] || human(st.phase);
+    const label = {night: `🌙 Night ${st.day}`, debate: `💬 Debate${st.rounds ? ` ${st.round}/${st.rounds}` : ""} · Day ${st.day}`, vote: `🗳️ Vote${st.ballot > 1 ? ` (ballot ${st.ballot})` : ""} · Day ${st.day}`, over: `🏁 Game over · Day ${st.day}`}[st.phase] || human(st.phase);
     mid.append(el("div", "phase " + st.phase, label));
     if (st.over) mid.append(el("div", "flash " + (st.over.winner === "mafia" ? "bad" : "good"), `${String(st.over.winner).toUpperCase()} WIN · ${human(st.over.cause || "")}`));
     else if (st.news) mid.append(el("div", "dim", st.news));
     if (st.tally && Object.keys(st.tally).length) {
-      const t = el("div", "tally"), top = Math.max(1, ...Object.values(st.tally).filter(v => typeof v === "number"));
-      for (const [s, n] of Object.entries(st.tally).sort((a, b) => b[1] - a[1])) t.append(seatTag(s), meter(n / top, "var(--warn)"), el("b", "num", String(n)));
-      mid.append(el("div", "block-h", "vote tally"), t);
+      const t = el("div", "tally"), top = Math.max(1, st.need || 0, ...Object.values(st.tally).filter(v => typeof v === "number"));
+      for (const [s, n] of Object.entries(st.tally).sort((a, b) => b[1] - a[1])) t.append(seatTag(s), meter(n / top, st.need && n >= st.need ? "var(--neg)" : "var(--warn)"), el("b", "num", st.need ? `${n}/${st.need}` : String(n)));
+      mid.append(el("div", "block-h", st.need ? `vote tally · ${st.need} needed for majority` : "vote tally"), t);
     }
     const alive = [...st.alive], known = s => st.roles[s];
     const mafia = alive.filter(s => known(s) === "mafia").length, town = alive.filter(s => known(s) && known(s) !== "mafia").length;
@@ -1254,7 +1258,7 @@ const MAFIA = {
       if (dead) c.append(el("span", "cause", human(st.dead[s] || "out")));
       if (st.checks[s]) c.append(el("span", "", "🔎 checked: " + st.checks[s]));
       if (st.target === s && st.phase === "night") c.append(el("span", "cause", "🎯 night target"));
-      if (st.votes && st.votes[s]) c.append(el("span", "dim", "🗳️ → " + st.votes[s]));
+      if (st.votes && st.votes[s]) c.append(el("span", "dim", "🗳️ → " + st.votes[s] + (st.reasons[s] ? ` · “${st.reasons[s]}”` : "")));
       if (!dead) bubbles(c, st, s);
       ring.append(c);
     });
@@ -1262,8 +1266,8 @@ const MAFIA = {
     return ring;
   },
   line(e, d) {
-    const L = {"phase.next": d.phase === "night" ? `Night ${d.day} falls` : d.phase === "vote" ? `Day ${d.day}: the town votes` : `Debate round ${d.round || ""}`,
-      dawn: `Dawn: ${d.message || ""}${d.role ? ` (${d.role})` : ""}`, votes: d.eliminated ? `The town eliminates ${d.eliminated} (${d.role})` : "The vote is split: nobody is eliminated",
+    const L = {"phase.next": d.phase === "night" ? `Night ${d.day} falls` : d.phase === "vote" ? `Day ${d.day}: ${listOf(d.called_by).length ? listOf(d.called_by).join(", ") + " called the vote" : "the debate ends"} · ${d.majority_needed || "a majority of"} votes needed` : `Debate round ${d.round || ""}`,
+      dawn: `Dawn: ${d.message || ""}${d.role ? ` (${d.role})` : ""}`, votes: d.eliminated ? `The town eliminates ${d.eliminated} (${d.role})` : d.revote ? `No majority on ballot ${d.vote_round}: need ${d.majority_needed} votes for majority — revoting` : "No majority: nobody is eliminated",
       dm: `whispers to ${d.to}: “${d.text}”`, investigation: `investigates ${d.target}: ${d.alignment}`, "mafia.target": `The Mafia pick ${d.target}`,
       "game.over": `${human(d.winner)} ${d.winner === "draw" ? "" : "wins "}· ${human(d.cause || "")}`, "private.role": null, "table.open": `${d.seats} players sit down`};
     return has(L, e.kind) ? L[e.kind] : undefined;
