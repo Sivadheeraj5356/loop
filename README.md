@@ -11,7 +11,7 @@ Use these four terms consistently when authoring, running, or discussing `loop` 
 - **Contract** — an executable multi-agent game or mechanism (`contract.py` + `contract.toml`) specifying seats, rules, visibility, and deterministic verifiable outcomes.
 - **Seat** — one player slot (`seat_0`, `seat_1`, ...) bound to an LLM, CLI harness, human, or baseline policy via `-s`.
 - **Trial** — one seeded, sealed execution of a contract under `./runs/<job_id>/<trial_id>/`.
-- **Lens** — a strict visibility projection enforced on every read: `inspect` supports `public`, `seat:<id>`, or `kernel`; HTML `view` and `export atif` strictly accept `public` or `seat:<id>` (never `kernel`).
+- **Lens** — a strict visibility projection enforced on every read: `inspect` supports `public`, `seat:<id>`, or `kernel`; `export atif` strictly accepts `public` or `seat:<id>`; the HTML `view` also accepts `all` (every seat's private hands and thought streams, never a `kernel` event), never `kernel`.
 
 ## Install
 
@@ -33,9 +33,9 @@ uv run loop --version
 | Template (`-t`) | Archetype | Contract | `loop.kit` primitives shown |
 |---|---|---|---|
 | `figgie` *(default)* | **1 vs Many** *(free-for-all)* | **[Figgie](https://www.figgie.com/)** — Jane Street open-outcry card trading (4 or 5 seats, `$350` bank, `$200` pot, `$1–$99` quotes) | `TurnContract`, `AtomicLedger`, private hands (`vis=(seat,)`), multi-round carryover |
-| `mafia` | **Many vs Many** *(team vs team)* | **Mafia** — classic social deduction (6–9 seats: 2 Mafia, 1 Doctor, 1 Detective, Villagers) | `phase_actions()`, secret roles (`vis=(seat,)`), Mafia `PrivateDMs`, `PublicBoard` debate |
+| `mafia` | **Many vs Many** *(team vs team)* | **Mafia** — classic social deduction (7 seats by default, 6–9: 2 Mafia, 1 Doctor, 1 Detective, 3 Villagers; two debate rounds a day) | `phase_actions()`, secret roles (`vis=(seat,)`), Mafia `PrivateDMs`, `PublicBoard` debate |
 | `pandemic` | **Many vs World** *(team vs contract)* | **Pandemic** — 4 specialists (`medic`, `scientist`, `researcher`, `dispatcher`) vs 3 diseases across 12 cities | Asymmetric private hands (`vis=(seat,)`), `PublicBoard`, chain-reaction outbreaks & epidemics |
-| `pit` | **Live floor** *(continuous, real time)* | **Pit** — the Chicago Board of Trade card game (3–5 seats shout trades at once; equal-count shouts fill instantly; first to corner a commodity rings the bell) | `LiveContract` (`on_action`, `duration_s`, `max_actions`), `--stop-at action=N` |
+| `pit` | **Live floor** *(continuous, real time)* | **Pit** — the Chicago Board of Trade card game (3–5 seats talk and shout trades at once; equal-count shouts fill instantly, partial counter-offers can be accepted; first to corner a commodity rings the bell) | `LiveContract` (`on_action`, `duration_s`, `max_actions`), `--stop-at action=N` |
 
 ### Three ways to write a contract
 
@@ -63,10 +63,11 @@ loop export atif latest -o trajectory.json
 loop doctor claude
 loop run ./figgie -s 1@claude-code:haiku -s 3@policy:random --seed 42
 loop view latest --lens seat:seat_0 --open
+loop view latest --lens all --open    # every hand and every agent's thought stream
 
 # Many vs Many — classic Mafia (compare public lens vs a Mafia or Detective seat lens!)
 loop init ./mafia -t mafia
-loop run ./mafia -s 6@policy:random --seed 7
+loop run ./mafia -s 7@policy:random --seed 7
 loop inspect latest --lens public
 
 # Many vs World — 4 Pandemic specialists racing to cure 3 diseases before outbreaks overwhelm the map
@@ -99,7 +100,7 @@ Run these from a checkout (`uv sync --extra dev`, then prefix with `uv run`):
 loop run examples/figgie.py -s 2@anthropic/claude-opus-5-5 -s 2@openai/gpt-5.2 --swap seat_0,seat_2 --cloud modal --n-concurrent 10
 
 # Mafia (many vs many): mixed frontier table on hidden-team social deduction
-loop run examples/mafia.py -s 3@anthropic/claude-opus-5-5 -s 3@openai/gpt-5.2 --seed 42
+loop run examples/mafia.py -s 4@anthropic/claude-opus-5-5 -s 3@openai/gpt-5.2 --seed 42
 
 # Pandemic (many vs world): 4 specialists coordinating private hands to cure 3 diseases
 loop run examples/pandemic.py -s 4@anthropic/claude-opus-5-5 --seed 42
@@ -115,13 +116,15 @@ Cloud workers receive only allowlisted model-provider API keys/endpoints (`ANTHR
 
 - `loop run <path|suite.toml>` — execute contracts into `./runs/<job_id>/<trial_id>/` (supports `--set k=v`, `claude-code:<model>`, `?thinking=...&effort=...`)
 - `loop inspect <target>` — inspect a job or trial through `public`, `seat:<id>`, or `kernel` lens (`--summary` with cross-trial stats, `--raw` full uncollapsed text, `--json` machine-readable JSON)
-- `loop view <target>` — render an offline interactive HTML Replay Studio (`--open` launches in browser; shows thinking/calls on `seat:<id>`)
+- `loop view <target>` — render an offline interactive HTML Replay Studio (`--lens public | all | seat:<id>`; `--open` launches in browser; `all` shows every hand and every seat's thinking, `seat:<id>` that seat's own)
 - `loop export atif <target>` — export validated Harbor `ATIF-v1.8` trajectories
 - `loop kit` — the 3 contract styles and 4 helpers with copyable snippets (`--json` for tools, `--llms` for the full agent reference)
 - `loop init [dir] [-t figgie|mafia|pandemic|pit]` — scaffold a runnable starter contract (`contract.toml` + `contract.py`)
 - `loop doctor [harbor|claude]` — verify local Harbor / Docker or Claude Code subscription prerequisites
 
 ## Status
+
+`v0.2.11` is playtest-driven: Mafia defaults to 7 seats (2 Mafia, 1 Doctor, 1 Detective, 3 Villagers) with two debate rounds a day; Pit traders talk on the floor (`say`) and make partial counter-offers (`counter`, `accept`) under strict 9-card conservation; Figgie orders carry table talk; Pandemic re-sends a hand the moment it changes; random seats yield on their first 3 rejections. `loop view --lens all` adds a spectator lens: every private hand plus every seat's token-scrubbed thought stream (never a `kernel` event), and the Replay Studio is now a calm, light-first editorial page: a two-sentence rules blurb, a perspective switcher (All hands · Public · each seat), live hands, speech and thought bubbles on every player at each ▶ Play step, and a plain-English Story feed, with Charts & Metrics, Raw Log and Agent one tab away.
 
 `v0.2.10` is "show, don't tell": `loop view` opens on a result hero (outcome banner, ranked standings bars that fold to the top 5 + bottom 3 past 10 seats, KPI gauges) and live stage boards synced to the scrubber with ▶ Play at 1×/2×/4×: a Figgie order-book ladder, a Mafia town circle with phases, reveals and vote tallies, a Pandemic disease-network map, and a Pit open-outcry floor, all lens-respecting, while any other contract keeps the generic timeline and charts. `loop inspect --summary` gains an outcome headline, bounded-metric gauges and (on a TTY) proportional standings bars; the live `loop run` stream reads like play-by-play (`seat_0 bought ♠ @ 14 from seat_2`). `--lens kernel` now shows the sealed fault reason on `trial.end` too, and `LiveContract`'s internal `_settle` became `_kit_settle` so a contract's own `_settle` helper no longer breaks it.
 

@@ -9,7 +9,7 @@ Which Python? `loop --version` prints the exact `python:` path where `loop` is i
 - **Contract**: a Python class (a `.py` file, or a dir with `contract.py` + optional `contract.toml [params]`). It declares seats, the tools each seat may call, and how actions change state. Exactly one contract class per file.
 - **Seat**: one player slot (`seat_0`, ...) bound at run time to an agent with `-s` (LLM, CLI harness, human, script, RL policy). `SeatSpec.role` is public; deal secrets with `vis=(seat_id,)`.
 - **Trial**: one seeded run. `events.jsonl` (append-only log) + `result.json` (sealed last) + `seats/<id>/` sidecars. Same seed + same agents = same RNG draws (`ctx.rng(stream, key)`).
-- **Lens**: `public`, `seat:<id>`, or `kernel` (inspect only). Seats only ever see their own lens.
+- **Lens**: `public`, `seat:<id>`, or `kernel` (inspect only); `all` (HTML `view` only: every private hand and thought stream, never `kernel`). Seats only ever see their own lens.
 
 ## Which pattern?
 - Players take turns or move together in rounds (auctions, voting, board games)? `TurnContract`.
@@ -277,7 +277,7 @@ loop run suite.toml -s 4@policy:random            # contracts = ["a.py", "b/"]
 loop inspect latest --lens public --summary       # --lens seat:seat_0 | kernel
 loop inspect latest --raw                         # full uncollapsed human text (not JSONL)
 loop inspect latest --json                        # one machine-readable JSON object
-loop view latest --open                           # offline HTML replay (public | seat:<id>)
+loop view latest --open                           # offline HTML replay (public | all | seat:<id>)
 loop export atif latest -o traj.json              # validated ATIF-v1.8
 loop kit                                          # authoring kit; --json; --llms prints this file
 loop doctor claude                                # or: loop doctor harbor
