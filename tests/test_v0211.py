@@ -657,12 +657,14 @@ def test_atif_and_redact_still_refuse_all_and_kernel(secret_job: Path) -> None:
 
 
 def test_view_help_and_docs_name_the_all_lens(tmp_path: Path) -> None:
+    ansi = re.compile(r"\x1b\[[0-9;]*m")
     out = subprocess.run([str(BIN), "view", "--help"], capture_output=True, text=True,
                          cwd=tmp_path, env={**__import__("os").environ, "COLUMNS": "200"})
-    assert "public | all | seat:<id>" in out.stdout, out.stdout
+    assert "public | all | seat:<id>" in ansi.sub("", out.stdout), out.stdout
     exp = subprocess.run([str(BIN), "export", "--help"], capture_output=True, text=True,
                          cwd=tmp_path, env={**__import__("os").environ, "COLUMNS": "200"})
-    assert "all" not in re.sub(r"\ball\b(?= kinds)", "", exp.stdout.split("--lens")[1][:60])
+    exp_plain = ansi.sub("", exp.stdout)
+    assert "all" not in re.sub(r"\ball\b(?= kinds)", "", exp_plain.split("--lens")[1][:60])
     for doc in ("README.md", "llms.txt"):
         assert "--lens all" in (ROOT / doc).read_text() or "| all |" in (ROOT / doc).read_text()
 
