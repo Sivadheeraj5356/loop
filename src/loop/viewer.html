@@ -125,12 +125,12 @@ details.tool summary::before{content:"▸";color:var(--t3)}details.tool[open] su
 .top{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
 .hold{display:flex;gap:8px;flex-wrap:wrap;font-size:13px}.hchip{display:inline-flex;align-items:center;gap:2px}
 .bline{display:grid;grid-template-columns:64px 1fr auto;gap:6px;align-items:center;font-size:12px;color:var(--t3)}
-.ring{position:relative;height:520px;max-width:900px;margin:4px auto}
-.ring-c{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:min(280px,32%);text-align:center;display:flex;flex-direction:column;gap:6px;align-items:center}
+.ring{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:10px;align-items:start;margin:4px 0}
+.ring-c{grid-column:1/-1;width:min(420px,100%);margin:0 auto 4px;text-align:center;display:flex;flex-direction:column;gap:6px;align-items:center}
 .phase{font-size:15px;font-weight:700;padding:4px 14px;border-radius:99px;background:var(--s3)}
 .phase.night{background:#312e81;color:#e0e7ff}.phase.vote{color:var(--warn)}.phase.over{color:var(--pos)}
 .tally{display:grid;grid-template-columns:auto 1fr auto;gap:3px 6px;align-items:center;width:100%;font-size:12px}.tally .meter,.handbars .meter{width:100%}
-.mcard{position:absolute;transform:translate(-50%,-50%);width:176px;background:var(--s1);border:1px solid var(--line);border-radius:12px;padding:7px 9px;display:flex;flex-direction:column;gap:4px;font-size:12px;box-shadow:var(--shadow)}
+.mcard{min-width:0;background:var(--s1);border:1px solid var(--line);border-radius:12px;padding:7px 9px;display:flex;flex-direction:column;gap:4px;font-size:12px;box-shadow:var(--shadow)}
 .mcard.dead{opacity:.6;background:var(--s3);border-style:dashed}.mcard.dead .seat-tag{filter:grayscale(.8)}.mcard.hit{animation:glow 1.4s ease-out;opacity:1}
 .life{font-size:12px;color:var(--pos)}.mcard.dead .life{color:var(--neg)}
 .role{font-size:11px;font-weight:650;padding:0 7px;border-radius:99px;background:var(--s3);color:var(--t2)}
@@ -151,7 +151,7 @@ details.tool summary::before{content:"▸";color:var(--t3)}details.tool[open] su
 .thoughts{display:grid;gap:8px;grid-template-columns:repeat(auto-fill,minmax(260px,1fr))}.thoughts .top{font-size:12px}
 .story{display:flex;flex-direction:column;gap:2px}.sline{display:flex;gap:8px;align-items:baseline;padding:4px 8px;border-radius:8px}
 .sline.now{background:var(--chg)}.sline.priv{color:var(--priv)}.sline .txt{overflow-wrap:anywhere}
-@media (max-width:900px){.hero,.stage-grid{grid-template-columns:1fr}.sparks{grid-template-columns:repeat(2,minmax(0,1fr))}.ring{height:auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:8px}.ring .mcard,.ring .ring-c{position:static;transform:none;width:auto}.ring .ring-c{grid-column:1/-1;order:-1}}
+@media (max-width:900px){.hero,.stage-grid{grid-template-columns:1fr}.sparks{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media (prefers-reduced-motion:reduce){.flash,.ladder .lrow.hit,.scard.hit,.mcard.hit,.booth.hit,.spec.hit,.booth.hit .shout,.map .ob{animation:none}}
 </style>
 </head>
@@ -1248,10 +1248,9 @@ const MAFIA = {
     const mafia = alive.filter(s => known(s) === "mafia").length, town = alive.filter(s => known(s) && known(s) !== "mafia").length;
     mid.append(el("div", "dim", `${alive.length} alive` + (mafia + town ? ` · known: ${mafia} mafia, ${town} town` : "")));
     ring.append(mid);
-    SEATS.forEach((s, i) => {
-      const a = -Math.PI / 2 + 2 * Math.PI * i / SEATS.length, dead = !st.alive.has(s);
+    SEATS.forEach(s => {
+      const dead = !st.alive.has(s);
       const c = el("div", "mcard" + (dead ? " dead" : "") + (hit.has(s) ? " hit" : "")), top = el("div", "top");
-      c.style.left = (50 + 38 * Math.cos(a)) + "%"; c.style.top = (50 + 40 * Math.sin(a)) + "%";
       top.append(el("span", "life", dead ? "✕" : "●"), seatTag(s));
       top.append(el("span", "role " + (known(s) || ""), known(s) || "?"));
       c.append(top);
@@ -1262,7 +1261,6 @@ const MAFIA = {
       if (!dead) bubbles(c, st, s);
       ring.append(c);
     });
-    if (SEATS.length > 9) ring.style.height = Math.min(900, 30 * SEATS.length + 200) + "px";
     return ring;
   },
   line(e, d) {
