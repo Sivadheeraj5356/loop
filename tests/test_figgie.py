@@ -357,7 +357,7 @@ def test_config_rejects_float_seats_and_init_guards_existing_files(tmp_path: Pat
     proj = tmp_path / "five_seat"
     subprocess.run([str(LOOP), "init", str(proj)], check=True, capture_output=True)
     toml = (proj / "contract.toml").read_text()
-    toml = toml.replace("# [params]\n# seats = 4  # 4 or 5", "[params]\nseats = 5")
+    toml = toml.replace("seats = 4  # 4 or 5", "seats = 5")
     (proj / "contract.toml").write_text(toml)
     subprocess.run(
         [str(LOOP), "run", str(proj), "-s", "5@policy:random", "--seed", "3", "--quiet"],

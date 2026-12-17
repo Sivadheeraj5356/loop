@@ -1237,7 +1237,7 @@ const MAFIA = {
     const ring = el("div", "ring"), mid = el("div", "ring-c"), hit = new Set(beats.flatMap(e => [e.seat, dd(e).died, dd(e).eliminated, dd(e).target]));
     const label = {night: `🌙 Night ${st.day}`, debate: `💬 Debate${st.rounds ? ` ${st.round}/${st.rounds}` : ""} · Day ${st.day}`, vote: `🗳️ Vote${st.ballot > 1 ? ` (ballot ${st.ballot})` : ""} · Day ${st.day}`, over: `🏁 Game over · Day ${st.day}`}[st.phase] || human(st.phase);
     mid.append(el("div", "phase " + st.phase, label));
-    if (st.over) mid.append(el("div", "flash " + (st.over.winner === "mafia" ? "bad" : "good"), `${String(st.over.winner).toUpperCase()} WIN · ${human(st.over.cause || "")}`));
+    if (st.over) mid.append(el("div", "flash " + (st.over.winner === "mafia" ? "bad" : st.over.winner === "draw" ? "warn" : "good"), `${st.over.winner === "draw" ? "DRAW" : String(st.over.winner).toUpperCase() + " WIN"} · ${human(st.over.cause || "")}`));
     else if (st.news) mid.append(el("div", "dim", st.news));
     if (st.tally && Object.keys(st.tally).length) {
       const t = el("div", "tally"), top = Math.max(1, st.need || 0, ...Object.values(st.tally).filter(v => typeof v === "number"));
