@@ -213,20 +213,21 @@ def test_pit_shouts_match_instantly_on_equal_counts_and_keep_suits_private() -> 
              "seat_1": {"wheat": 2, "corn": 3, "oats": 4},
              "seat_2": {"wheat": 2, "corn": 2, "oats": 5}}
     env, state, emit = *_table(hands), _Emit()
-    assert _act(env, state, "seat_0", "bid", emit, count=2, commodity="wheat") is None
+    assert _act(env, state, "seat_0", "shout", emit, count=2, commodity="wheat") is None
     assert state.shouts == {"seat_0": [2, "wheat"]} and state.trades == 0
-    assert _act(env, state, "seat_2", "bid", emit, count=3, commodity="oats") is None
-    assert _act(env, state, "seat_1", "bid", emit, count=2, commodity="oats") is None  # fills
+    assert _act(env, state, "seat_2", "shout", emit, count=3, commodity="oats") is None
+    assert _act(env, state, "seat_1", "shout", emit, count=2, commodity="oats",
+                say="two! two!") is None  # fills
     assert state.trades == 1 and state.shouts == {"seat_2": [3, "oats"]}
     assert state.hands["seat_0"] == {"wheat": 3, "corn": 4, "oats": 2}
     assert state.hands["seat_1"] == {"wheat": 4, "corn": 3, "oats": 2}
     for suit in ("wheat", "corn", "oats"):  # cards are conserved
         assert sum(h[suit] for h in state.hands.values()) == sum(h[suit] for h in hands.values())
     public = [(k, d) for k, d, vis in emit.log if vis == "public"]
-    assert public == [("shout", {"seat": "seat_0", "count": 2}),
-                      ("shout", {"seat": "seat_2", "count": 3}),
-                      ("shout", {"seat": "seat_1", "count": 2}),
-                      ("trade", {"seats": ["seat_1", "seat_0"], "count": 2})]
+    assert public == [("shout", {"seat": "seat_0", "count": 2, "say": ""}),
+                      ("shout", {"seat": "seat_2", "count": 3, "say": ""}),
+                      ("shout", {"seat": "seat_1", "count": 2, "say": "two! two!"}),
+                      ("trade", {"seats": ["seat_1", "seat_0"], "count": 2, "say": "two! two!"})]
     private = [(vis, d["gave"], d["got"]) for k, d, vis in emit.log if k == "hand.update"]
     assert private == [(("seat_1",), "oats", "wheat"), (("seat_0",), "wheat", "oats")]
 
@@ -236,17 +237,19 @@ def test_pit_legality_cancel_and_cornering_win() -> None:
              "seat_1": {"wheat": 0, "corn": 5, "oats": 4},
              "seat_2": {"wheat": 0, "corn": 4, "oats": 5}}
     env, state, emit = *_table(hands), _Emit()
-    assert "hold 0 corn" in _act(env, state, "seat_0", "bid", emit, count=1, commodity="corn")
+    assert "hold 0 corn" in _act(env, state, "seat_0", "shout", emit, count=1, commodity="corn")
     assert "no open shout" in _act(env, state, "seat_1", "cancel", emit)
-    assert "corner needs all 9" in _act(env, state, "seat_1", "corner", emit)
-    _act(env, state, "seat_1", "bid", emit, count=4, commodity="oats")
+    assert "corner needs all 9" in _act(env, state, "seat_1", "corner", emit, commodity="corn")
+    _act(env, state, "seat_1", "shout", emit, count=4, commodity="oats")
     assert _act(env, state, "seat_1", "cancel", emit) is None and state.shouts == {}
-    out = _act(env, state, "seat_0", "corner", emit)
+    out = _act(env, state, "seat_0", "corner", emit, commodity="wheat", say="Corner on wheat!")
     assert out.status == "completed" and out.reason == "seat_0 cornered wheat"
-    assert out.metrics == {"winner": 0, "cornered": 1, "trades": 0, "shouts": 1, "actions": 3,
+    assert out.metrics == {"winner": 0, "cornered": 1, "trades": 0, "shouts": 1, "counters": 0,
+                           "actions": 3,
                            "best_suit_seat_0": 9, "best_suit_seat_1": 5, "best_suit_seat_2": 5}
     assert all(isinstance(v, int) for v in out.metrics.values())  # flat numeric metrics
-    assert emit.log[-1] == ("bell", {"seat": "seat_0", "commodity": "wheat"}, "public")
+    assert emit.log[-1] == (
+        "bell", {"seat": "seat_0", "commodity": "wheat", "say": "Corner on wheat!"}, "public")
 
 
 async def test_pit_random_floor_deals_privately_and_never_leaks_hands_publicly() -> None:
@@ -271,7 +274,7 @@ async def test_pit_random_floor_deals_privately_and_never_leaks_hands_publicly()
     public = redact(log, "public")
     assert not any(e.kind in ("hand", "hand.update", "action") for e in public)
     for e in public:
-        if e.kind in ("shout", "trade"):
+        if e.kind in ("shout", "counter", "trade", "cancel"):
             assert "commodity" not in e.data and not set(e.data) & {"wheat", "corn", "oats"}
 
 
@@ -289,7 +292,8 @@ async def test_pit_trade_fills_in_real_time_between_two_scripted_seats() -> None
                 await shouted.wait()
             suit = next(c for c, k in hand.items() if k >= 2)
             obs = await _owed(seat_id, port)
-            ack = await port.act(seat_id, obs.action_token, "bid", {"count": 2, "commodity": suit})
+            ack = await port.act(seat_id, obs.action_token, "shout",
+                                 {"count": 2, "commodity": suit})
             assert ack.status == "accepted", ack
             shouted.set()
             await _idle(seat_id, port, None)
@@ -507,12 +511,13 @@ def test_pit_conserves_nine_cards_per_commodity_through_random_play() -> None:
         state = env.State(hands=hands)
         for _ in range(200):
             seat, n = rng.choice(env.seat_ids), rng.randint(1, 4)
-            _act(env, state, seat, "bid", emit, count=n, commodity=rng.choice(list(hands[seat])))
+            _act(env, state, seat, "shout", emit, count=n,
+                 commodity=rng.choice(list(hands[seat])))
             for c in hands["seat_0"]:
                 assert sum(h[c] for h in state.hands.values()) == 9, (seed, c)
             assert all(sum(h.values()) == 9 and min(h.values()) >= 0
                        for h in state.hands.values())
         public = [e for e in emit.log if e[2] == "public"]
-        assert all(set(d) <= {"seat", "count", "seats"} for _, d, _ in public), public[:3]
+        assert all(set(d) <= {"seat", "count", "seats", "say"} for _, d, _ in public), public[:3]
 
 
