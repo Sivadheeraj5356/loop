@@ -3,7 +3,7 @@
 Official Jane Street Figgie rules (verified against figgie.com & live app v1.3.7.1):
 - 4 seats (default: 10 cards each, $50 ante) or 5 seats (8 cards each, $40 ante); $350 starting
   bank each before ante ($300 / $310 trading cash), $200 pot per round. Multi-round series carry
-  cumulative bankrolls across rounds (`[params]`: `seats = 4 | 5`, `rounds = 1`, `ticks = 20`).
+  cumulative bankrolls across rounds (`[params]`: `seats = 4 | 5`, `rounds = 2`, `ticks = 25`).
 - 40-card deck across 4 suits (spades/clubs black, hearts/diamonds red) with suit counts
   (12, 10, 10, 8) drawn uniformly from the 12 official decks. The hidden **goal suit** is the
   same-color partner of the 12-card common suit (8 cards in 4/12 decks, 10 cards in 8/12 decks).
@@ -71,8 +71,8 @@ class FiggieState(ContractState):
     """JSON-serializable table state saved on `--stop-at` pause."""
 
     n_seats: int = 4
-    rounds: int = 1
-    ticks: int = 20
+    rounds: int = 2
+    ticks: int = 25
     round_idx: int = 0
     common_suit: str = "spades"
     goal_suit: str = "clubs"
@@ -88,8 +88,8 @@ class FiggieState(ContractState):
 
 def _config(params: dict[str, Any]) -> tuple[int, int, int]:
     n_seats = params.get("seats", 4)
-    rounds = params.get("rounds", 1)
-    ticks = params.get("ticks", 20)
+    rounds = params.get("rounds", 2)
+    ticks = params.get("ticks", 25)
     if isinstance(n_seats, bool) or not isinstance(n_seats, int) or n_seats not in (4, 5):
         raise ValueError(f"Figgie requires seats=4 or seats=5, got {n_seats!r}")
     if isinstance(rounds, bool) or not isinstance(rounds, int) or rounds < 1:

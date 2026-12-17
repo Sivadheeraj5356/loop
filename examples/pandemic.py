@@ -1,7 +1,7 @@
 """Pandemic — Many-vs-World cooperative outbreak-control contract (4 specialists vs 3 diseases).
 
 Inspired by Matt Leacock's Pandemic. `[params]`: `max_rounds = 12`, `outbreak_limit = 6`,
-`cube_supply = 12`, `actions_per_round = 2`, `difficulty = "normal" | "hard"` (hard: 4 epidemics).
+`cube_supply = 16`, `actions_per_round = 2`, `difficulty = "normal" | "hard"` (hard: 4 epidemics).
 - 4 public specialists start at the `atlanta` lab: `seat_0` medic (treat clears ALL cubes,
   auto-clears cured strains where they stand), `seat_1` scientist (cures with 3 cards, not 4),
   `seat_2` researcher (shares ANY card), `seat_3` dispatcher (travels straight to any teammate).
@@ -35,7 +35,7 @@ NEIGHBORS = {c: sorted({x for pair in LINKS if c in pair for x in pair} - {c}) f
 STRAINS, SEATS = ("yellow", "blue", "red"), ("seat_0", "seat_1", "seat_2", "seat_3")
 ROLE = dict(zip(SEATS, ("medic", "scientist", "researcher", "dispatcher"), strict=True))
 NEED = {"scientist": 3}  # cards per cure; everyone else needs 4
-DEFAULTS = {"max_rounds": 12, "outbreak_limit": 6, "cube_supply": 12, "actions_per_round": 2}
+DEFAULTS = {"max_rounds": 12, "outbreak_limit": 6, "cube_supply": 16, "actions_per_round": 2}
 RATES = (2, 2, 3, 3, 4)  # infection rate track, advanced by each epidemic
 EPIDEMIC, START_CITY, HAND_LIMIT = "epidemic", "atlanta", 7
 RULES = "Pandemic: 4 specialists race to cure 3 diseases on 12 linked cities. " + " ".join(

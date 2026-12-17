@@ -30,11 +30,11 @@ Lens = Annotated[str, Opt(help="public | seat:<id>")]
 AsJson = Annotated[bool, Opt("--json", help="Print one JSON object.")]
 OutFile = Annotated[Path | None, Opt("--output", "-o", help="Write here instead of stdout.")]
 Template = Annotated[str | None, Opt("-t", "--template", help="figgie | mafia | pandemic | pit")]
-TEMPLATES = {"figgie": (4, "# [params]\n# seats = 4  # 4 or 5\n# rounds = 1\n# ticks = 20"),
-             "mafia": (7, "# [params]\n# seats = 7  # 6..9 (2 Mafia)\n# debate_rounds = 2"),
-             "pandemic": (4, '# [params]\n# max_rounds = 12\n# difficulty = "normal"  # or "hard"'),
+TEMPLATES = {"figgie": (4, "# [params]\n# seats = 4  # 4 or 5\n# rounds = 2\n# ticks = 25"),
+             "mafia": (7, "# [params]\n# seats = 7\n# max_days = 8\n# max_vote_rounds = 3"),
+             "pandemic": (4, '# [params]\n# cube_supply = 16\n# difficulty = "normal"  # "hard"'),
              "pit": (4, "[params]  # loop run pit --set max_actions=200\nseats = 4  # 3..5\n"
-                        "duration_s = 30.0  # wall-clock floor\nmax_actions = 60")}
+                        "duration_s = 90.0  # wall-clock floor\nmax_actions = 120")}
 SCAFFOLD_TOML = '[contract]\nid = "{name}"\nversion = "0.1.0"\nseats = {seats}\n{params}\n'
 MCP_SEATS = ("exec:", "harbor:", "claude-code")  # seats that play over the MCP bridge
 

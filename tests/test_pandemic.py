@@ -87,7 +87,7 @@ async def test_full_random_play_completes_with_consistent_metrics(difficulty: st
         assert out.metrics["outbreaks"] == env.state.stats["outbreaks"]
         board = sum(sum(s.values()) for s in env.state.cubes.values())
         assert out.metrics["total_cubes"] == board
-        assert board + sum(env.state.supply.values()) == 3 * 12  # cubes are conserved
+        assert board + sum(env.state.supply.values()) == 3 * 16  # cubes are conserved
         assert all(0 <= n <= 3 for s in env.state.cubes.values() for n in s.values())
         assert events[-1].kind == "game.over" or any(e.kind == "game.over" for e in events)
 

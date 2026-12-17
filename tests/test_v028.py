@@ -258,7 +258,7 @@ async def test_pit_random_floor_deals_privately_and_never_leaks_hands_publicly()
     log: list[Event] = []
     out = await run_trial(Pit(), _trial({"seats": 5}, 11, seats),
                           dict.fromkeys(seats, random_seat), log.append)
-    assert out.status == "completed" and out.metrics["actions"] == 60, out
+    assert out.status == "completed" and out.metrics["actions"] == 120, out  # the default cap
     assert out.metrics["winner"] == -1 and out.metrics["cornered"] == 0
     dealt = {e.vis[0]: e.data["hand"] for e in log if e.kind == "hand"}
     assert set(dealt) == set(seats) and all(sum(h.values()) == 9 for h in dealt.values())
@@ -374,7 +374,7 @@ def test_init_picks_the_template_from_a_bare_directory_name(tmp_path: Path) -> N
 def test_pit_scaffold_runs_fast_and_takes_set_overrides(tmp_path: Path) -> None:
     assert _loop(tmp_path, "init", "pit").returncode == 0
     params = tomllib.loads((tmp_path / "pit" / "contract.toml").read_text())["params"]
-    assert params == {"seats": 4, "duration_s": 30.0, "max_actions": 60}
+    assert params == {"seats": 4, "duration_s": 90.0, "max_actions": 120}
     began = time.monotonic()
     proc = _loop(tmp_path, "run", "pit", "-s", "4@policy:random", "--set", "max_actions=9",
                  "--set", "duration_s=5", "--quiet")

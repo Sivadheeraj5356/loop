@@ -1,8 +1,8 @@
 """Pit — the Chicago Board of Trade trading-floor card game (Parker Brothers, 1904), played live.
 
 A `LiveContract`: there are no turns. Every seat shouts at once and each action lands the moment
-it arrives, exactly like the real pit. `[params]`: `seats = 3..5` (default 4), `duration_s = 30.0`
-(wall-clock floor), `max_actions = 60` (an action cap so `policy:random` runs end in under 1s).
+it arrives, exactly like the real pit. `[params]`: `seats = 3..5` (default 4), `duration_s = 90.0`
+(wall-clock floor), `max_actions = 120` (an action cap so `policy:random` runs end in about 1s).
 - One commodity per seat (`wheat`, `corn`, `oats`, `barley`, `rye`), 9 cards each, shuffled and
   dealt 9 to every seat in secret (`vis=(seat,)`).
 - Every move may carry a short public `say` (floor talk, `free_text = True`).
@@ -140,7 +140,7 @@ def _narrowed(spec: ActionSpec, limits: dict[str, Any]) -> ActionSpec:
 class Pit(LiveContract):
     name = "pit"
     actions, State = (Shout, Counter, Accept, Cancel, Corner), PitState
-    duration_s, max_actions = 30.0, 60
+    duration_s, max_actions = 90.0, 120
     free_text = True  # every move may carry public floor talk (`say`)
 
     def seats(self, params: dict[str, Any]) -> tuple[SeatSpec, ...]:  # a quiet trader is legal

@@ -394,7 +394,8 @@ def _accepted(log: list[Event]) -> list[Event]:
 @pytest.mark.parametrize("seed", [1, 2, 3, 4, 5, 6])
 async def test_pit_random_floor_lets_every_seat_act_early_and_conserves_cards(seed: int) -> None:
     Pit, seats = _contract("pit"), tuple(f"seat_{i}" for i in range(4))
-    out, log = await _run(Pit(), _trial("pit", seats, seed), dict.fromkeys(seats, random_seat))
+    out, log = await _run(Pit(), _trial("pit", seats, seed, max_actions=60),
+                          dict.fromkeys(seats, random_seat))
     assert out.status == "completed" and out.metrics["actions"] == 60, out
     accepted = _accepted(log)
     assert len(accepted) == 60
@@ -476,7 +477,7 @@ async def test_figgie_orders_carry_public_table_talk_on_quotes_and_trades() -> N
     runners = {"seat_0": _figgie_bot({0: offer}), "seat_1": _figgie_bot({1: buy}),
                "seat_2": _figgie_bot({0: {"kind": "bid", "suit": "spades", "price": 1}}),
                "seat_3": _figgie_bot({})}
-    out, log = await _run(Figgie(), _trial("figgie", seats, 4, ticks=3), runners)
+    out, log = await _run(Figgie(), _trial("figgie", seats, 4, rounds=1, ticks=3), runners)
     assert out.status == "completed", out
     public = redact(log, "public")
     quotes = [e.data for e in public if e.kind == "quote"]

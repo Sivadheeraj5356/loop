@@ -274,7 +274,7 @@ def test_run_inspect_summary_raw_and_html_replay_studio(tmp_path: Path) -> None:
     summ = json.loads(_loop(tmp_path, "inspect", "latest", "--lens", "seat:seat_0",
                             "--summary", "--json").stdout)
     (t0,) = summ["trials"]
-    assert "events" not in t0 and t0["ticks"] == 20
+    assert "events" not in t0 and t0["ticks"] == 50  # default Figgie: 2 rounds x 25 ticks
     assert t0["calls"]["seat_0"]["cached_tokens"] == 800 and "seat_1" not in t0["calls"]
 
     # --raw keeps exact raw JSON event lines
