@@ -486,11 +486,11 @@ class TurnContract(_ContractKit):
             if ctx.boundary("tick", tick):
                 return Outcome("paused", None, {"tick": tick}, f"paused at tick {tick}")
             active = list(self.active(self.state))
-            turn = active[tick % len(active):][:1] if active else []
             self._acted, self._ready = {}, asyncio.Event()
-            due = turn if self.schedule == Sequential else active
+            due = active[tick % len(active):][:1] if self.schedule == Sequential else active
             self._due = [s for s in due if self.action_specs(s)]  # no tool: never awaited
-            ctx.emit("tick", {"tick": tick, "awaiting": list(self._due)})
+            ctx.emit("tick", {"tick": tick, "awaiting": list(self._due)},
+                     vis="kernel" if len(self._due) < len(due) else "public")
             if self._due:
                 await self._ready.wait()
             await asyncio.sleep(0)  # a tick nobody owes a move for must stay cancellable

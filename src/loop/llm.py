@@ -64,9 +64,8 @@ class _Chat:
     route offers: offer(specs), user(text), result(call, text, is_error), and complete(timeout)
     -> (request, response, tool calls)."""
     def __init__(self, model: str, history: list[dict[str, Any]] | None = None) -> None:
-        self.model, self.history = model, history or []
-        self.tools: list[dict[str, Any]] = []
-        self.log: Path | None = None  # set by `_decide`, so a refusal can still be logged
+        self.model, self.history, self.tools = model, history or [], []
+        self.log: Path | None = None
         self._offered: set[str] = set()
 
     def offer(self, specs: Iterable[ActionSpec]) -> None:
@@ -209,12 +208,12 @@ class _LiteLLMChat(_Chat):
     async def complete(self, timeout: float) -> tuple:
         import litellm  # heavy, and only this route needs it
 
-        litellm.modify_params = False  # a module setting, not an `acompletion` kwarg
+        litellm.modify_params = False
         kwargs: dict[str, Any] = {
             "model": self.model, "messages": list(self.history), "tools": list(self.tools),
             "timeout": timeout, "drop_params": False, "num_retries": 0, **self.extra}
-        secret = {"api_key": self.api_key} if self.api_key else {}  # never logged
-        resp = await litellm.acompletion(**kwargs, **secret)
+        resp = await litellm.acompletion(**kwargs, **({"api_key": self.api_key} if self.api_key
+                                                      else {}))
         message = resp.choices[0].message.model_dump()
         self.history.append(message)
         calls = [_Call(c["id"], c["function"]["name"], _loads(c["function"]["arguments"]))
@@ -245,12 +244,12 @@ async def _send(chat: Any, deadline: float | None) -> tuple[tuple, float | None]
 
 
 async def _decide(chat: Any, seat_id: str, port: ActionPort, token: str,
-                  deadline_s: float | None, events: list[Event], log: Path, max_turns: int) -> bool:
+                  deadline_s: float | None, events: list[Event], log: Path,
+                  max_turns: int, cursor: int = 0) -> tuple[bool, int]:
     """One decision point: talk to the model until the port accepts an action or reports the
-    decision gone (True). False if `max_turns` model calls settled nothing."""
-    specs = port.action_specs(seat_id)
+    decision gone -> `(True, cursor)`. `(False, cursor)` if `max_turns` settled nothing."""
+    specs, chat.log = port.action_specs(seat_id), log
     chat.offer(specs)
-    chat.log = log
     chat.user(render_prompt(seat_id, events, specs))
     deadline = None if deadline_s is None else time.monotonic() + deadline_s
     for _ in range(max_turns):
@@ -260,15 +259,20 @@ async def _decide(chat: Any, seat_id: str, port: ActionPort, token: str,
         for call in calls:  # every tool call gets a result, even after one is accepted
             ack = (ActionAck("rejected", "invalid_json") if call.args is None
                    else await port.act(seat_id, token, call.name, call.args))
-            verdict = {"status": ack.status, "code": ack.code, "reason": ack.reason}
-            chat.result(call, json.dumps(verdict), ack.status != "accepted")
+            chat.result(call, json.dumps({"status": ack.status, "code": ack.code,
+                                          "reason": ack.reason}), ack.status != "accepted")
             settled = settled or ack.status == "accepted" or ack.code == "stale_token"
         if settled:
-            return True
+            return True, cursor
         if not calls:
             chat.user(NUDGE)
-    return False
-
+        elif (more := await port.observe(seat_id, cursor, 0.0)).status == "ended":
+            return True, more.cursor
+        elif more.events:  # live floor moved while deciding: deliver news + any new tools
+            cursor, specs = more.cursor, port.action_specs(seat_id)
+            chat.offer(specs)
+            chat.user(render_prompt(seat_id, list(more.events), specs))
+    return False, cursor
 
 def _split_query(model: str) -> tuple[str, dict[str, str]]:
     """`<route>/<name>?thinking=adaptive&effort=low` -> (`<route>/<name>`, the two options)."""
@@ -279,8 +283,7 @@ def _split_query(model: str) -> tuple[str, dict[str, str]]:
     keys = [k for k, _ in pairs]
     if (not pairs or len(set(keys)) != len(keys) or set(keys) - {"thinking", "effort"}
             or not all(re.fullmatch(r"[a-z_]+", v) for _, v in pairs)):
-        raise ValueError(f"bad seat options {query!r}; expected thinking=<word>&effort=<word>"
-                         " (each at most once)")
+        raise ValueError(f"bad seat options {query!r}; expected thinking=<word>&effort=<word>")
     return model, dict(pairs)
 
 
@@ -303,25 +306,23 @@ def make_llm_seat(model: str, *, trial_dir: Path, transport: httpx.AsyncBaseTran
     config = ({"type": "adaptive"} if thinking else
               {"type": "enabled", "budget_tokens": thinking_budget} if thinking_budget else None)
 
+    log_dir = Path(trial_dir) / "seats"
     async def runner(seat_id: str, port: ActionPort, _rng: random.Random) -> None:
-        log = Path(trial_dir) / "seats" / seat_id / "calls.jsonl"
+        log = log_dir / seat_id / "calls.jsonl"
         log.parent.mkdir(parents=True, exist_ok=True)
         log.unlink(missing_ok=True)
         async with httpx.AsyncClient(transport=transport) as client:
-            if route == "anthropic":
-                chat: Any = _AnthropicChat(name, client, api_key, config, effort)
-            elif route == "openai":
-                chat = _OpenAIChat(name, client, api_key, effort)
-            else:
-                chat = _LiteLLMChat(name, api_key, config, effort)
+            chat: Any = (_AnthropicChat(name, client, api_key, config, effort)
+                         if route == "anthropic" else
+                         _OpenAIChat(name, client, api_key, effort) if route == "openai"
+                         else _LiteLLMChat(name, api_key, config, effort))
             cursor, unseen = 0, []
             while (obs := await port.observe(seat_id, cursor, OBSERVE_SEC)).status != "ended":
                 cursor, unseen = obs.cursor, [*unseen, *obs.events]
-                if obs.action_token is None:
-                    continue
-                if not await _decide(chat, seat_id, port, obs.action_token, obs.deadline_s,
-                                     unseen, log, max_turns):
-                    return  # out of turns: the kernel voids the trial if a move is still owed
-                unseen = []
-
+                if obs.action_token is not None:
+                    ok, cursor = await _decide(chat, seat_id, port, obs.action_token,
+                                               obs.deadline_s, unseen, log, max_turns, cursor)
+                    if not ok:
+                        return  # out of turns: kernel voids if a move is still owed
+                    unseen = []
     return runner

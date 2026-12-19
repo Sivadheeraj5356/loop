@@ -33,7 +33,8 @@ Template = Annotated[str | None, Opt("-t", "--template", help="figgie | mafia | 
 TEMPLATES = {
     "figgie": (4, "[params]\nseats = 4  # 4 or 5\nrounds = 2\nticks = 25"),
     "mafia": (7, "[params]\nseats = 7\nmax_days = 8\nmax_debate_rounds = 4\nmax_vote_rounds = 3"),
-    "pandemic": (4, '[params]\ncube_supply = 16\ndifficulty = "normal"  # "hard"'),
+    "pandemic": (4, '[params]\nmax_rounds = 12\noutbreak_limit = 6\ncube_supply = 16\n'
+                    'actions_per_round = 2\ndifficulty = "normal"  # "hard"'),
     "pit": (4, "[params]\nseats = 4  # 3..5\nduration_s = 90.0\nmax_actions = 120")}
 SCAFFOLD_TOML = '[contract]\nid = "{name}"\nversion = "0.1.0"\nseats = {seats}\n{params}\n'
 MCP_SEATS = ("exec:", "harbor:", "claude-code")  # seats that play over the MCP bridge
@@ -167,16 +168,14 @@ async def _readline() -> str:
 
 async def _human_seat(seat_id: str, port: Any, _rng: Any) -> None:
     """`human`: play a seat at the terminal; JSON or `<tool> <json>`; Ctrl-D (EOF) leaves."""
-    specs, cursor = {spec.name: spec for spec in port.action_specs(seat_id)}, 0
-    while True:
-        obs = await port.observe(seat_id, cursor, OBSERVE_SEC)
+    cursor = 0
+    while (obs := await port.observe(seat_id, cursor, OBSERVE_SEC)).status != "ended":
         cursor = obs.cursor
         for event in obs.events:
             typer.echo(f"[{seat_id}] {event.kind} {json.dumps(event.data, sort_keys=True)}")
-        if obs.status == "ended":
-            return
         if not obs.action_token:
             continue
+        specs = {spec.name: spec for spec in port.action_specs(seat_id)}
         for spec in specs.values():
             typer.echo(f"[{seat_id}] tool {spec.name}: {spec.description} "
                        f"{json.dumps(spec.json_schema, sort_keys=True)}")
@@ -184,8 +183,8 @@ async def _human_seat(seat_id: str, port: Any, _rng: Any) -> None:
         if not (line := await _readline()):
             return
         name, _, raw = line.partition(" ")
-        if name not in specs:
-            name, raw = next(iter(specs)) if len(specs) == 1 else name, line
+        name, raw = (next(iter(specs)), line) if name not in specs and len(specs) == 1 else (
+            name, raw)
         try:
             ack = await port.act(seat_id, obs.action_token, name, json.loads(raw))
             err = "" if ack.status == "accepted" else f"{ack.code} {ack.reason or ''}".rstrip()

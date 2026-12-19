@@ -192,7 +192,7 @@ def test_doctor_save_prevents_the_kill_and_detective_gets_private_receipt() -> N
     out, log = _night(env, st, kill="seat_4", save="seat_4")
     assert out is None and st.alive == list(ROLES6) and st.doctor_saves == 1
     dawn = next(d for k, d, _ in log if k == "dawn")
-    assert dawn == {"day": 1, "died": None, "message": "nobody died"}
+    assert dawn == {"day": 1, "died": None, "alive": list(st.alive), "message": "nobody died"}
     inv = next((d, kw) for k, d, kw in log if k == "investigation")
     assert inv == ({"day": 1, "target": "seat_1", "alignment": "mafia"},
                    {"vis": ("seat_3",), "seat": "seat_3"})

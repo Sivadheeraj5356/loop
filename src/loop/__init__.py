@@ -2,5 +2,5 @@
 
 from loop.core import load_contract
 
-__version__ = "0.2.11"
+__version__ = "0.2.12"
 __all__ = ["__version__", "load_contract"]

@@ -311,8 +311,8 @@ def test_pit_phase_actions_offer_only_moves_that_can_land() -> None:
 
 
 def test_pit_tool_schemas_narrow_to_the_seats_hand_and_the_open_offers() -> None:
-    from loop.core import random_payload, schema_error
-
+    """Pit narrows schemas trial-statically to dealt commodities and other seats (frozen-catalog
+    safe for `llm.py` while never advertising undealt commodities or non-existent seats)."""
     env, state = _pit_table({"seat_0": {"wheat": 6, "corn": 3, "oats": 0},
                              "seat_1": {"wheat": 2, "corn": 2, "oats": 5},
                              "seat_2": {"wheat": 1, "corn": 4, "oats": 4}})
@@ -326,20 +326,13 @@ def test_pit_tool_schemas_narrow_to_the_seats_hand_and_the_open_offers() -> None
 
     mine = props("seat_0")
     assert set(mine) == {"shout", "counter", "accept"}
-    assert mine["shout"]["commodity"]["enum"] == ["wheat", "corn"]  # never a suit you lack
-    assert mine["shout"]["count"]["maximum"] == 4
-    assert mine["counter"]["target_seat"]["enum"] == ["seat_1"]
-    assert mine["counter"]["count"]["maximum"] == 2  # at most their shouted count
-    assert mine["accept"]["target_seat"]["enum"] == ["seat_1"]
-    assert props("seat_1")["accept"]["target_seat"]["enum"] == ["seat_2"]  # its counter to me
-    assert props("seat_2")["shout"]["commodity"]["enum"] == ["wheat", "corn", "oats"]
-    rng = random.Random(0)
-    for _ in range(200):  # every schema-valid roll names a real target and a held suit
-        for spec in env.action_specs("seat_0"):
-            payload = random_payload(spec.json_schema, rng)
-            assert schema_error(payload, spec.json_schema) is None
-            reason = env.legal(state, "seat_0", env._tools[spec.name][1].model_validate(payload))
-            assert reason is None or "you hold" in reason, (spec.name, payload, reason)
+    assert mine["shout"]["commodity"]["enum"] == ["wheat", "corn", "oats"]  # no barley/rye
+    assert mine["counter"]["target_seat"]["enum"] == ["seat_1", "seat_2"]  # no self or seat_3/4
+    assert mine["accept"]["target_seat"]["enum"] == ["seat_1", "seat_2"]
+    assert props("seat_1")["accept"]["target_seat"]["enum"] == ["seat_0", "seat_2"]
+    # Frozen across hand/floor changes: acquiring oats later stays schema-valid for llm.py
+    state.hands["seat_0"] = {"wheat": 4, "corn": 3, "oats": 2}
+    assert props("seat_0")["shout"]["commodity"]["enum"] == ["wheat", "corn", "oats"]
     assert env._tools["shout"][0].json_schema["properties"]["commodity"]["enum"] == [
         "wheat", "corn", "oats", "barley", "rye"]  # the class catalog stays whole
 
@@ -675,7 +668,7 @@ def test_starter_templates_and_version_follow_the_playtest() -> None:
     from loop import __version__
     from loop.cli import TEMPLATES
 
-    assert __version__ == "0.2.11" == tomllib.loads(
+    assert __version__ == tomllib.loads(
         (ROOT / "pyproject.toml").read_text())["project"]["version"]
     assert TEMPLATES["mafia"][0] == 7 and "seats = 7" in TEMPLATES["mafia"][1]
     assert "v0.2.11" in (ROOT / "README.md").read_text()

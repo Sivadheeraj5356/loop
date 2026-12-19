@@ -35,10 +35,17 @@ COMMODITIES = ("wheat", "corn", "oats", "barley", "rye")
 CARDS = 9  # per commodity, and per hand
 Commodity = Literal["wheat", "corn", "oats", "barley", "rye"]
 SeatId = Literal["seat_0", "seat_1", "seat_2", "seat_3", "seat_4"]
-RULES = ("Pit: you hold 9 secret commodity cards; shout a count (1 to 4) of one commodity and it "
-         "trades blind with anyone shouting the same count, or counter someone's shout with a "
-         "smaller or equal count so they can accept and swap just that many cards. The first "
-         "trader to hold all 9 cards of one commodity calls a corner, rings the bell and wins.")
+def _rules(commodities: tuple[str, ...] | list[str], duration_s: float, max_actions: int) -> str:
+    n = len(commodities)
+    return (
+        f"Pit ({n} traders, commodities {', '.join(commodities)}, {CARDS} cards each; floor "
+        f"closes after {max_actions} actions or {duration_s:g}s): shout a count (1 to 4) of one "
+        "commodity to trade blind on matching counts, counter another shout with a smaller or "
+        "equal count while keeping your own shout active, accept an offer, or cancel yours. First "
+        f"trader with all {CARDS} cards of one commodity calls a corner, rings the bell and wins.")
+
+
+RULES = _rules(COMMODITIES[:4], 90.0, 120)
 
 
 def _say() -> Any:
@@ -112,28 +119,13 @@ def _counter_error(state: PitState, seat_id: str, action: Counter) -> str | None
     return f"counter at most their {shout[0]} cards" if action.count > shout[0] else None
 
 
-def _limits(state: PitState, seat_id: str) -> dict[str, dict[str, Any]]:
-    """Per tool, the targets, suits and top count that could land for `seat_id` right now: only
-    its own hand and the public offers, so an LLM or `policy:random` seat rarely rolls a dud."""
-    hand = state.hands[seat_id]
-    held, top = [c for c, k in hand.items() if k], min(4, max(hand.values()))
-    shouts = {s: k for s, (k, _) in state.shouts.items() if s != seat_id}
-    offers = {s: o[0] for s in state.hands if s != seat_id and (o := _offer_to(state, seat_id, s))}
-    least = min(offers.values(), default=1)
-    return {"shout": {"count": top, "commodity": held},
-            "counter": {"target_seat": sorted(shouts), "commodity": held,
-                        "count": min(top, max(shouts.values(), default=1))},
-            "accept": {"target_seat": sorted(offers),
-                       "commodity": [c for c, k in hand.items() if k >= least]},
-            "corner": {"commodity": [c for c, k in hand.items() if k == CARDS]}}
-
-
-def _narrowed(spec: ActionSpec, limits: dict[str, Any]) -> ActionSpec:
-    """`spec` with each field's `enum` (a list) or `maximum` (an int) tightened to `limits`."""
+def _narrowed(spec: ActionSpec, commodities: list[str], seats: list[str]) -> ActionSpec:
+    """Trial-static schema tightening: only commodities dealt and seats seated in this trial."""
     props = dict(spec.json_schema["properties"])
-    for field, limit in limits.items():
-        key = "enum" if isinstance(limit, list) else "maximum"
-        props[field] = {**props[field], key: limit or props[field][key]}
+    if "commodity" in props:
+        props["commodity"] = {**props["commodity"], "enum": commodities}
+    if "target_seat" in props:
+        props["target_seat"] = {**props["target_seat"], "enum": seats}
     return ActionSpec(spec.name, spec.description, {**spec.json_schema, "properties": props})
 
 
@@ -160,9 +152,11 @@ class Pit(LiveContract):
         return PitState(hands=hands)
 
     def opening(self, state: PitState, emit: Any) -> None:  # re-runs on --from: never re-deals
-        emit("floor.open", {"commodities": list(next(iter(state.hands.values()))),
+        commodities = list(next(iter(state.hands.values())))
+        emit("floor.open", {"commodities": commodities, "seats": len(state.hands),
                             "cards_each": CARDS, "duration_s": self.duration_s,
-                            "max_actions": self.max_actions, "rules": RULES})
+                            "max_actions": self.max_actions,
+                            "rules": _rules(commodities, self.duration_s, self.max_actions)})
         for seat, hand in state.hands.items():
             emit("hand", {"hand": hand, "open_shout": state.shouts.get(seat),
                           "open_counter": state.counters.get(seat)}, vis=(seat,))
@@ -175,13 +169,21 @@ class Pit(LiveContract):
                 *((Cancel,) if seat_id in state.shouts or seat_id in state.counters else ()),
                 *((Corner,) if CARDS in state.hands[seat_id].values() else ()))
 
+    def catalog(self) -> tuple[ActionSpec, ...]:
+        specs = super().catalog()
+        if not hasattr(self, "state"):
+            return specs
+        commodities = list(next(iter(self.state.hands.values())))
+        return tuple(_narrowed(s, commodities, sorted(self.state.hands)) for s in specs)
+
     def action_specs(self, seat_id: str) -> tuple[ActionSpec, ...]:
-        """Live tools, each schema narrowed to what could land now (see `_limits`)."""
+        """Live tools, trial-statically narrowed to dealt commodities and other seats."""
         specs = super().action_specs(seat_id)
         if not hasattr(self, "state"):  # the class catalog: nothing dealt yet
             return specs
-        limits = _limits(self.state, seat_id)
-        return tuple(_narrowed(spec, limits.get(spec.name, {})) for spec in specs)
+        commodities = list(next(iter(self.state.hands.values())))
+        others = [s for s in sorted(self.state.hands) if s != seat_id]
+        return tuple(_narrowed(spec, commodities, others) for spec in specs)
 
     def legal(self, state: PitState, seat_id: str, action: Any) -> str | None:
         if isinstance(action, Cancel):
@@ -209,7 +211,8 @@ class Pit(LiveContract):
             return self._result(state, seat_id, f"{seat_id} cornered {action.commodity}")
         if isinstance(action, Cancel):
             state.shouts.pop(seat_id, None)
-            state.counters.pop(seat_id, None)
+            state.counters = {s: c for s, c in state.counters.items()
+                              if s != seat_id and c[0] != seat_id}
             emit("cancel", {"seat": seat_id, "say": say})
         elif isinstance(action, Counter):
             state.counters_made += 1
@@ -226,6 +229,7 @@ class Pit(LiveContract):
 
     def _shout(self, state: PitState, seat_id: str, action: Shout, say: str, emit: Any) -> None:
         state.shouts.pop(seat_id, None)
+        state.counters = {s: c for s, c in state.counters.items() if c[0] != seat_id}
         state.shouts_made += 1
         emit("shout", {"seat": seat_id, "count": action.count, "say": say})  # suit stays secret
         match = next((s for s, (k, _) in state.shouts.items() if k == action.count), None)

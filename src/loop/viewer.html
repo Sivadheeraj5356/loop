@@ -1082,7 +1082,7 @@ const FIGGIE = {
   id: "figgie", title: "Trading floor · order book",
   test: evs => evs.some(e => e.kind === "table.open" && typeof dd(e).pot === "number")
     && evs.some(e => ((e.kind === "trade" || e.kind === "quote") && has(SUIT, dd(e).suit)) || (e.kind === "round.settled" && has(SUIT, dd(e).goal_suit))),
-  beat: e => e.kind === "quote" || e.kind === "trade" || e.kind === "round.settled",
+  beat: e => e.kind === "quote" || e.kind === "trade" || e.kind === "talk" || e.kind === "round.settled",
   init: () => ({book: {bids: {}, offers: {}}, last: {}, flow: {}, net: {}, hands: {}, cash: {}, trades: 0, pot: null, settled: null, round: null}),
   apply(st, e, d) {
     if (e.kind === "table.open") {
@@ -1103,6 +1103,7 @@ const FIGGIE = {
   },
   line(e, d) {
     const say = d.say ? ` “${d.say}”` : "", su = SUIT[d.suit] || d.suit;
+    if (e.kind === "talk") return say.trim() || "passes";
     if (e.kind === "quote") return (d.kind === "cancel" ? `pulls ${su} quotes` : `${d.kind === "bid" ? "bids" : "offers"} ${su} at $${fmtNum(d.price)}`) + say;
     if (e.kind === "trade") return `${d.buyer} buys ${su} from ${d.seller} at $${fmtNum(d.price)}${say}`;
     if (e.kind === "round.settled") return `Round ${d.round} settles: the goal suit was ${SUIT[d.goal_suit] || ""} ${d.goal_suit} (${d.goal_suit_count} cards)`;

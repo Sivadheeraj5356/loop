@@ -33,13 +33,22 @@ POT = 200
 POT_ACCOUNT = "pot"
 HOUSE_ACCOUNT = "house"
 CENTS = 100
-RULES = (
-    "Figgie: 40-card deck has suit counts (12, 10, 10, 8) across black (spades/clubs) and red "
-    "(hearts/diamonds). Hidden goal suit is the same-color partner of the 12-card suit. Quotes "
-    "are integers $1-$99 for 1 card; every trade cancels ALL bids and offers across all 4 suits. "
-    "Settlement pays $10 per goal-suit card from the $200 pot plus the remainder ($100 or $120) "
-    "split evenly among seat(s) holding the most goal-suit cards; bankrolls carry across rounds."
-)
+def _rules(n_seats: int, rounds: int, ticks: int) -> str:
+    ante = POT // n_seats
+    return (
+        f"Figgie ({n_seats} seats, {40 // n_seats} cards each, ${ante} ante from ${STARTING_BANK} "
+        f"bank -> ${STARTING_BANK - ante} starting cash, ${POT} pot; {rounds} round(s) of {ticks} "
+        "ticks): 40-card deck has suit counts (12, 10, 10, 8) across black (spades/clubs) and red "
+        "(hearts/diamonds). Hidden goal suit is the same-color partner of the 12-card suit "
+        "(8 cards in 4/12 decks -> $120 majority bonus; 10 cards in 8/12 decks -> $100 bonus). "
+        "Quotes are integers $1-$99 for 1 card; every trade cancels ALL bids and offers across "
+        "all 4 suits. Settlement pays $10 per goal-suit card from the $200 pot plus the remainder "
+        "($100 or $120) split evenly among seat(s) holding the most goal-suit cards; bankrolls "
+        "carry across rounds."
+    )
+
+
+RULES = _rules(4, 2, 25)
 
 
 class Order(Action):
@@ -152,10 +161,10 @@ class Figgie(TurnContract):
         emit("table.open", {
             "round": state.round_idx + 1, "rounds": state.rounds,
             "tick_in_round": state.tick % state.ticks if tick_in_round is None else tick_in_round,
-            "ticks": state.ticks,
+            "ticks": state.ticks, "cards_each": 40 // state.n_seats,
             "seats": state.n_seats, "pot": float(self.ledger.balances[POT_ACCOUNT]),
             "starting_bank": STARTING_BANK, "ante": POT // state.n_seats,
-            "trades": state.trades, "rules": RULES,
+            "trades": state.trades, "rules": _rules(state.n_seats, state.rounds, state.ticks),
             "bids": {k: list(v) for k, v in state.bids.items()},
             "offers": {k: list(v) for k, v in state.offers.items()},
         })
@@ -219,8 +228,10 @@ class Figgie(TurnContract):
         rng.shuffle(order)
         for seat in order:
             self._apply(state, seat, actions[seat], emit, start_trades, start_bids, start_offers)
+        tir = state.tick % state.ticks
         emit("book", {
-            "round": state.round_idx + 1, "tick_in_round": state.tick % state.ticks,
+            "round": state.round_idx + 1, "tick_in_round": tir, "ticks": state.ticks,
+            "ticks_left": state.ticks - tir - 1,
             "bids": {k: list(v) for k, v in state.bids.items()},
             "offers": {k: list(v) for k, v in state.offers.items()},
         })
@@ -271,6 +282,8 @@ class Figgie(TurnContract):
             self._offer(state, seat, suit, move.price, emit)
         elif kind == "cancel":
             self._cancel(state, seat, suit, emit)
+        elif kind == "pass" and self._said:
+            emit("talk", {"seat": seat, **self._said}, seat=seat)
 
     def _cancel(self, state: FiggieState, seat: str, suit: str, emit: Any) -> None:
         removed = False
