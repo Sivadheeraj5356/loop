@@ -465,7 +465,6 @@ def test_write_out_refuses_sealed_dirs_by_identity_not_spelling(tmp_path: Path) 
     assert (tmp_path / "ok.html").read_text() == "fine\n"
 
 
-@pytest.mark.xfail(strict=True, reason="retry suffix collides with original action IDs")
 def test_retry_ids_respect_visible_action_ids(tmp_path: Path) -> None:
     from loop.export import export_trial_atif
 
@@ -483,3 +482,18 @@ def test_retry_ids_respect_visible_action_ids(tmp_path: Path) -> None:
         assert [s["extra"]["data"]["action_id"] for s in steps] == original
         if lens == "public":
             assert ids[2] == "a:2:2:2"  # hidden actions cannot affect public allocation
+
+
+@settings(max_examples=40, deadline=None)
+@given(actions=st.lists(st.sampled_from(["a", "a:1", "a:2", "a:2:2", "b", "b:3"]),
+                        min_size=1, max_size=16))
+def test_atif_ids_keep_first_occurrences(tmp_path_factory: Any, actions: list[str]) -> None:
+    from loop.export import export_trial_atif
+
+    trial = _one_trial(tmp_path_factory.mktemp("retry"), [
+        Event(i, "action", {"action_id": aid, "name": "bid", "payload": {}}, seat="seat_0")
+        for i, aid in enumerate(actions)
+    ])
+    ids = [s["tool_calls"][0]["tool_call_id"] for s in export_trial_atif(trial)["steps"]]
+    assert len(ids) == len(set(ids)) == len(actions)
+    assert all(ids[actions.index(aid)] == aid for aid in set(actions))
